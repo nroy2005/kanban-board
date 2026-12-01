@@ -58,7 +58,7 @@ Browser (React)  ──REST (X-Client-Id)──▶  Fastify  ──Drizzle──
   (an ordered list of in-flight mutations). The UI always renders `server` with `pending` folded over it.
 - Rollback removes the failed mutation from `pending`. It never restores a whole-task snapshot,
   so concurrent remote changes and other pending edits survive.
-- Real-time events update `server` only. Skip your own echoes (the event's `originClientId` equals
+- Real-time events update `server` only. Skip your own echoes (the event's `clientId` equals
   the `X-Client-Id` this tab sends). Drop any event whose version is <= the known version for that task id.
   Known versions stay in memory after a delete, as tombstones.
 - PATCH sends only the changed fields. `position` is a fractional index (the midpoint between neighbours).

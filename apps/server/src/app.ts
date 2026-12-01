@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import type { ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -8,13 +9,17 @@ import { asc, eq, sql } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import {
+  CLIENT_ID_HEADER,
+  MUTATION_ID_HEADER,
   TaskCreateSchema,
   TaskPatchSchema,
   TaskSchema,
   type Board,
+  type BoardEvent,
   type ErrorBody,
   type Task,
 } from '@kanban/shared';
+import { EventBus, type Origin } from './bus';
 import { tasks } from './db/schema';
 
 export type Db = PgDatabase<PgQueryResultHKT>;
@@ -27,7 +32,24 @@ const toTask = (row: typeof tasks.$inferSelect): Task =>
   TaskSchema.parse({ ...row, updatedAt: row.updatedAt.toISOString() });
 const notFound: ErrorBody = { error: 'Task not found' };
 
-export async function buildApp({ db, failureRate = 0 }: { db: Db; failureRate?: number }) {
+const HeaderId = z.string().min(1).max(100);
+const origin = (headers: Record<string, string | string[] | undefined>): Origin => ({
+  clientId: HeaderId.safeParse(headers[CLIENT_ID_HEADER]).data ?? null,
+  mutationId: HeaderId.safeParse(headers[MUTATION_ID_HEADER]).data ?? null,
+});
+
+const HEARTBEAT_MS = 15_000;
+const MAX_STREAMS_PER_IP = 10;
+
+export async function buildApp({
+  db,
+  failureRate = 0,
+  bus = new EventBus(),
+}: {
+  db: Db;
+  failureRate?: number;
+  bus?: EventBus;
+}) {
   // Trust exactly one proxy hop (Render), so req.ip is the real client and X-Forwarded-For can't be spoofed.
   const app = Fastify({
     logger: process.env.NODE_ENV === 'production',
@@ -87,7 +109,9 @@ export async function buildApp({ db, failureRate = 0 }: { db: Db; failureRate?: 
       .onConflictDoNothing({ target: tasks.id })
       .returning();
     if (!row) return reply.code(409).send({ error: 'Task id already exists' } satisfies ErrorBody);
-    return reply.code(201).send(toTask(row));
+    const task = toTask(row);
+    bus.publish({ type: 'task.created', task }, origin(req.headers));
+    return reply.code(201).send(task);
   });
 
   app.patch('/api/tasks/:id', { config: limited }, async (req, reply) => {
@@ -102,14 +126,64 @@ export async function buildApp({ db, failureRate = 0 }: { db: Db; failureRate?: 
       return updated;
     });
     if (!row) return reply.code(404).send(notFound);
-    return toTask(row);
+    const task = toTask(row);
+    bus.publish({ type: 'task.updated', task }, origin(req.headers)); // after commit
+    return task;
   });
 
   app.delete('/api/tasks/:id', { config: limited }, async (req, reply) => {
     const { id } = IdParams.parse(req.params);
-    const [row] = await db.delete(tasks).where(eq(tasks.id, id)).returning({ id: tasks.id });
+    const [row] = await db
+      .delete(tasks)
+      .where(eq(tasks.id, id))
+      .returning({ version: tasks.version });
     if (!row) return reply.code(404).send(notFound);
+    // Tombstone version: a delete is a write, so clients drop older events for this id.
+    bus.publish(
+      { type: 'task.deleted', taskId: id, version: row.version + 1 },
+      origin(req.headers),
+    );
     return reply.code(204).send();
+  });
+
+  // SSE. No replay buffer: each (re)connect gets board.resync and refetches the board.
+  const streams = new Set<ServerResponse>();
+  const perIp = new Map<string, number>();
+  app.addHook('preClose', async () => {
+    for (const res of streams) res.end();
+  });
+
+  app.get('/api/events', (req, reply) => {
+    const count = perIp.get(req.ip) ?? 0;
+    if (count >= MAX_STREAMS_PER_IP) {
+      return reply.code(429).send({ error: 'Too many event streams' } satisfies ErrorBody);
+    }
+    perIp.set(req.ip, count + 1);
+
+    reply.hijack();
+    const res = reply.raw;
+    for (const [k, v] of Object.entries(reply.getHeaders()))
+      if (v !== undefined) res.setHeader(k, v); // helmet
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const send = (e: BoardEvent) => res.write(`id: ${e.id}\ndata: ${JSON.stringify(e)}\n\n`);
+    send(bus.stamp({ type: 'board.resync' }, { clientId: null, mutationId: null }));
+    const unsubscribe = bus.subscribe(send);
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
+    streams.add(res);
+
+    req.raw.once('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      streams.delete(res);
+      const left = (perIp.get(req.ip) ?? 1) - 1;
+      if (left > 0) perIp.set(req.ip, left);
+      else perIp.delete(req.ip);
+    });
   });
 
   const serveWeb = existsSync(webDist);

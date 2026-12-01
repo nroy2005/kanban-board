@@ -1,18 +1,28 @@
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BoardSchema, TaskSchema, type Task } from '@kanban/shared';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  BoardEventSchema,
+  BoardSchema,
+  TaskSchema,
+  type BoardEvent,
+  type Task,
+} from '@kanban/shared';
 import { buildApp } from './app';
+import { EventBus } from './bus';
 
 // In-memory Postgres (WASM): real SQL, no Neon or Docker needed in CI.
 const db = drizzle(new PGlite());
 await migrate(db, { migrationsFolder: fileURLToPath(new URL('../drizzle', import.meta.url)) });
-const app = await buildApp({ db });
-beforeAll(() => app.ready());
+const bus = new EventBus();
+const app = await buildApp({ db, bus });
+beforeAll(() => app.listen({ port: 0, host: '127.0.0.1' }));
 afterAll(() => app.close());
 
 const api = () => request(app.server);
@@ -183,5 +193,126 @@ describe('failure injection', () => {
     } finally {
       await flaky.close();
     }
+  });
+});
+
+/** Raw HTTP SSE client: collects parsed `data:` events and the SSE `id:` lines. */
+function openStream() {
+  const { port } = app.server.address() as AddressInfo;
+  const events: BoardEvent[] = [];
+  const sseIds: number[] = [];
+  let buf = '';
+  let req: http.ClientRequest | undefined;
+  const ready = new Promise<http.IncomingMessage>((resolve, reject) => {
+    req = http.get({ port, host: '127.0.0.1', path: '/api/events' }, (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        buf += chunk;
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const frame = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('id: ')) sseIds.push(Number(line.slice(4)));
+            if (line.startsWith('data: '))
+              events.push(BoardEventSchema.parse(JSON.parse(line.slice(6))));
+          }
+        }
+      });
+      resolve(res);
+    });
+    req.on('error', reject);
+  });
+  const stream = {
+    events,
+    sseIds,
+    ready,
+    close: () => req?.destroy(),
+    waitFor: (n: number) => vi.waitFor(() => expect(events.length).toBeGreaterThanOrEqual(n)),
+  };
+  return stream;
+}
+
+describe('GET /api/events', () => {
+  it('streams CRUD events with increasing ids, clientId and mutationId', async () => {
+    const s = openStream();
+    const res = await s.ready;
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('text/event-stream');
+    expect(res.headers['cache-control']).toBe('no-cache');
+    expect(res.headers['x-accel-buffering']).toBe('no');
+    await s.waitFor(1);
+    expect(s.events[0]?.type).toBe('board.resync');
+
+    const body = newTask();
+    const hdr = (m: string) => ({ 'X-Client-Id': 'tab-1', 'X-Mutation-Id': m });
+    await api().post('/api/tasks').set(hdr('m1')).send(body).expect(201);
+    await api().patch(`/api/tasks/${body.id}`).set(hdr('m2')).send({ title: 'B' }).expect(200);
+    await api().delete(`/api/tasks/${body.id}`).set(hdr('m3')).expect(204);
+    await s.waitFor(4);
+    s.close();
+
+    const [, created, updated, deleted] = s.events;
+    expect(created).toMatchObject({
+      type: 'task.created',
+      clientId: 'tab-1',
+      mutationId: 'm1',
+      task: { id: body.id, version: 1 },
+    });
+    expect(updated).toMatchObject({
+      type: 'task.updated',
+      mutationId: 'm2',
+      task: { title: 'B', version: 2 },
+    });
+    expect(deleted).toMatchObject({
+      type: 'task.deleted',
+      mutationId: 'm3',
+      taskId: body.id,
+      version: 3,
+    });
+
+    const ids = s.events.map((e) => e.id);
+    expect(ids).toEqual([...ids].sort((a, b) => a - b));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(s.sseIds).toEqual(ids);
+  });
+
+  it('does not publish failed or rejected mutations; missing headers become null', async () => {
+    const s = openStream();
+    await s.ready;
+    await s.waitFor(1);
+    await api().patch(`/api/tasks/${randomUUID()}`).send({ title: 'x' }).expect(404);
+    await api().post('/api/tasks').send({}).expect(400);
+    await create();
+    await s.waitFor(2);
+    s.close();
+    expect(s.events.map((e) => e.type)).toEqual(['board.resync', 'task.created']);
+    expect(s.events[1]).toMatchObject({ clientId: null, mutationId: null });
+  });
+
+  it('removes the listener when the client disconnects', async () => {
+    await vi.waitFor(() => expect(bus.listeners.size).toBe(0));
+    const a = openStream();
+    const b = openStream();
+    await Promise.all([a.ready, b.ready]);
+    await vi.waitFor(() => expect(bus.listeners.size).toBe(2));
+    a.close();
+    await vi.waitFor(() => expect(bus.listeners.size).toBe(1));
+    b.close();
+    await vi.waitFor(() => expect(bus.listeners.size).toBe(0));
+  });
+
+  it('caps streams per IP at 10 and frees slots on disconnect', async () => {
+    await vi.waitFor(() => expect(bus.listeners.size).toBe(0));
+    const open = Array.from({ length: 10 }, openStream);
+    await Promise.all(open.map((s) => s.ready));
+    const extra = openStream();
+    expect((await extra.ready).statusCode).toBe(429);
+    extra.close();
+    open.forEach((s) => s.close());
+    await vi.waitFor(() => expect(bus.listeners.size).toBe(0));
+    const again = openStream();
+    expect((await again.ready).statusCode).toBe(200);
+    again.close();
   });
 });

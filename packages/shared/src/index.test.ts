@@ -39,7 +39,14 @@ describe('TaskCreateSchema', () => {
 
 describe('BoardEventSchema', () => {
   it('parses a delete tombstone', () => {
-    const e = { type: 'task.deleted', id, version: 4, originClientId: null };
+    const e = {
+      type: 'task.deleted',
+      id: 7,
+      taskId: id,
+      version: 4,
+      clientId: null,
+      mutationId: 'm1',
+    };
     expect(BoardEventSchema.parse(e)).toEqual(e);
   });
 });
