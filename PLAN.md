@@ -30,7 +30,7 @@ Phases are ordered by risk: the hard parts (store, drag and drop, real time) com
   position double, version int, updated_at), plus a migration and seed data.
 - `GET /api/board`, `POST /api/tasks` (client-supplied id), `PATCH /api/tasks/:id` (merges only the fields sent,
   version+1), `DELETE /api/tasks/:id`. Zod validates every request; 400/404 bodies have a consistent shape.
-- `FAIL_RATE` hook: a random 500 on mutations.
+- `FAILURE_RATE` hook: a random 500 on mutations.
 - Writes call `broadcast({ type, task | id, version, originClientId })`; `X-Client-Id` is read from a header.
 
 **Acceptance:** route tests pass (Fastify inject): create, patch, delete, 404, 400, version increments,
@@ -45,7 +45,7 @@ and a PATCH of one field leaves the others untouched.
 - Columns render; create form, inline delete.
 
 **Acceptance:** unit tests for fold, rollback (other pending edits survive) and success reconciliation;
-with `FAIL_RATE=0.5` failed creates/deletes visibly roll back with a toast.
+with `FAILURE_RATE=0.5` failed creates/deletes visibly roll back with a toast.
 
 ## P4 Drag and drop (Req 2)
 
@@ -84,12 +84,24 @@ there is a pending local edit to field B shows both; a stale/out-of-order event 
 
 ## P8 Deploy, e2e, README
 
-- Render: build `pnpm build`, start `node apps/server/dist/index.js`; Fastify serves web dist + SPA fallback.
+- Render (Docker, `render.yaml`): the image ships only the server bundle + web dist; Fastify serves web + SPA fallback.
   Neon `DATABASE_URL`; migrate on start. Check that SSE survives the Render proxy (heartbeat).
 - One Playwright e2e: create a task, drag it to Done, reload, it is still in Done.
-- README: install/run, done vs not done, optimistic/rollback design, real-time merge design, agents used.
+- README: install/run, done vs not done, optimistic/rollback design, real-time merge design, agents used,
+  plus every "README" item under Decisions below.
 
 **Acceptance:** the deployed URL works in two browsers; README covers all 5 brief bullets.
+
+## Decisions (after PR #1)
+
+- `Task` keeps `version: number` beyond the brief's type. README: explain why.
+- A remote delete wins over a pending local edit: the edit rolls back with a toast.
+- Same-field concurrent edits are last-write-wins. README: list as a known gap.
+- Render free tier. README: note the ~30 s cold start after 15 min idle.
+- `FAILURE_RATE` defaults: 0.1 in production (`render.yaml`), 0 locally and in tests. README: document it.
+- Node 24 LTS instead of Node 20: Node 20 is end-of-life (April 2026) and Vitest 5 needs Node >= 22.12.
+- Status values are `backlog | todo | in_progress | done`, with display labels in `STATUS_LABELS`.
+  The `Task.status` field is typed as this enum (a narrowing of the brief's `string`).
 
 ## Scope cuts
 

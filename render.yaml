@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: kanban-board
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false # Neon connection string, set in the Render dashboard
+      - key: FAILURE_RATE
+        value: '0.1'
