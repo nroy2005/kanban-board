@@ -13,13 +13,15 @@ export class FakeEventSource {
   static readonly CLOSED = 2;
   static last: FakeEventSource | undefined;
   readyState = 1;
+  onopen: (() => void) | null = null;
   onmessage: ((m: MessageEvent<string>) => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(readonly url: string) {
     FakeEventSource.last = this;
-    queueMicrotask(() =>
-      this.emit({ type: 'board.resync', id: 1, clientId: null, mutationId: null }),
-    );
+    queueMicrotask(() => {
+      this.onopen?.();
+      this.emit({ type: 'board.resync', id: 1, clientId: null, mutationId: null });
+    });
   }
   emit(e: BoardEvent) {
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(e) }));
@@ -35,7 +37,7 @@ afterEach(() => {
   cleanup();
   server.resetHandlers();
   db.clear();
-  useBoard.setState({ server: {}, pending: [], known: {}, status: 'loading' });
+  useBoard.setState({ server: {}, pending: [], known: {}, live: false, status: 'loading' });
 });
 afterAll(() => server.close());
 

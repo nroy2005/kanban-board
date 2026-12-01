@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import {
   PRIORITIES,
   PrioritySchema,
@@ -8,35 +9,65 @@ import {
   positionBetween,
   type Task,
 } from '@kanban/shared';
-import { deleteTask, selectView, updateTask, useBoard } from './store';
+import { deleteTask, onRemoteDelete, selectView, updateTask, useBoard } from './store';
 
 const field = 'mt-1 w-full rounded-md border border-slate-300 px-2 py-1';
 
+const TEXT_KEYS = ['title', 'description', 'assignee'] as const;
+type TextKey = (typeof TEXT_KEYS)[number];
+
 /**
  * Native modal <dialog>: inert background (focus stays inside), Esc closes.
- * Each field commits on blur/change and PATCHes only that field.
- * ponytail: text inputs are keyed by their value, so a rollback or remote change
- * resets them; a remote change mid-typing also drops the draft (P6 fixes that).
+ * Text fields keep a local draft while dirty: remote updates fill only untouched fields,
+ * and the user's value wins (no prompt). A draft commits on blur or close and PATCHes only
+ * that field; selects commit on change.
  */
 export function TaskDrawer({ task, onClose }: { task: Task; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const [drafts, setDrafts] = useState<Partial<Record<TextKey, string>>>({});
 
   useEffect(() => {
     const d = ref.current;
     if (d && !d.open) d.showModal();
   }, []);
 
-  const commitText = (key: 'title' | 'description' | 'assignee', value: string) => {
-    const v = key === 'description' ? value : value.trim();
-    if (v === task[key] || (key === 'title' && !v)) return;
-    void updateTask(task.id, { [key]: v });
+  useEffect(
+    () =>
+      onRemoteDelete((id) => {
+        if (id !== task.id) return;
+        toast.warning(`"${task.title}" was deleted by someone else.`);
+        onClose();
+      }),
+    [task.id, task.title, onClose],
+  );
+
+  const value = (k: TextKey) => drafts[k] ?? task[k];
+
+  const commit = (k: TextKey) => {
+    const draft = drafts[k];
+    if (draft === undefined) return;
+    setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([key]) => key !== k)));
+    const v = k === 'description' ? draft : draft.trim();
+    if (v === task[k] || (k === 'title' && !v)) return; // unchanged, or an empty title reverts
+    void updateTask(task.id, { [k]: v });
   };
+
+  const textProps = (k: TextKey) => ({
+    value: value(k),
+    onChange: (e: { target: { value: string } }) =>
+      setDrafts((d) => ({ ...d, [k]: e.target.value })),
+    onBlur: () => commit(k),
+    className: field,
+  });
 
   return (
     <dialog
       ref={ref}
-      onClose={onClose}
+      onClose={() => {
+        TEXT_KEYS.forEach(commit); // Esc or Close while typing still saves
+        onClose();
+      }}
       aria-labelledby={titleId}
       className="m-0 ml-auto h-full max-h-none w-full max-w-md bg-white p-6 shadow-xl backdrop:bg-black/30"
     >
@@ -55,26 +86,12 @@ export function TaskDrawer({ task, onClose }: { task: Task; onClose: () => void 
       <div className="mt-4 flex flex-col gap-4">
         <label>
           Title
-          <input
-            key={task.title}
-            defaultValue={task.title}
-            required
-            maxLength={200}
-            onBlur={(e) => commitText('title', e.target.value)}
-            className={field}
-          />
+          <input required maxLength={200} {...textProps('title')} />
         </label>
         <label>
           Description
           {/* Plain text only: rendered as a textarea value, never as HTML. */}
-          <textarea
-            key={task.description}
-            defaultValue={task.description}
-            rows={6}
-            maxLength={10_000}
-            onBlur={(e) => commitText('description', e.target.value)}
-            className={field}
-          />
+          <textarea rows={6} maxLength={10_000} {...textProps('description')} />
         </label>
         <label>
           Priority
@@ -92,13 +109,7 @@ export function TaskDrawer({ task, onClose }: { task: Task; onClose: () => void 
         </label>
         <label>
           Assignee
-          <input
-            key={task.assignee}
-            defaultValue={task.assignee}
-            maxLength={100}
-            onBlur={(e) => commitText('assignee', e.target.value)}
-            className={field}
-          />
+          <input maxLength={100} {...textProps('assignee')} />
         </label>
         <label>
           Status

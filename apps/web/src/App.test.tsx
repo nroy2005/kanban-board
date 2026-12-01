@@ -174,3 +174,47 @@ it('applies remote changes without a reload', async () => {
     expect(column('Todo').queryByText('Changed elsewhere')).not.toBeInTheDocument(),
   );
 });
+
+const remote = { id: 2, clientId: 'other-tab', mutationId: null };
+
+it('closes the drawer with a notice when someone else deletes the task', async () => {
+  const t = seed();
+  await renderBoard();
+  fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  FakeEventSource.last?.emit({ type: 'task.deleted', taskId: t.id, version: 2, ...remote });
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(await screen.findByText('"Existing" was deleted by someone else.')).toBeInTheDocument();
+});
+
+it('keeps a dirty field while remote updates fill untouched ones; the user value wins', async () => {
+  const t = seed();
+  await renderBoard();
+  fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'My title' } });
+
+  const theirs = { ...t, title: 'Their title', assignee: 'Grace Hopper', version: 2 };
+  db.set(t.id, theirs);
+  FakeEventSource.last?.emit({ type: 'task.updated', task: theirs, ...remote });
+  await waitFor(() => expect(dialog.getByLabelText('Assignee')).toHaveValue('Grace Hopper'));
+  expect(dialog.getByLabelText('Title')).toHaveValue('My title');
+
+  fireEvent.blur(dialog.getByLabelText('Title'));
+  await waitFor(() => expect(db.get(t.id)).toMatchObject({ title: 'My title', version: 3 }));
+  expect(dialog.getByLabelText('Title')).toHaveValue('My title');
+});
+
+it('saves a dirty field when the drawer closes', async () => {
+  const t = seed();
+  await renderBoard();
+  fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
+  fireEvent.change(screen.getByLabelText('Assignee'), { target: { value: 'Ada' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(db.get(t.id)?.assignee).toBe('Ada'));
+});
+
+it('shows the Live pill once the stream is open', async () => {
+  await renderBoard();
+  expect(await screen.findByText('Live')).toHaveAttribute('role', 'status');
+});
