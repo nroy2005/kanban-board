@@ -10,3 +10,5 @@ services:
         sync: false # Neon connection string, set in the Render dashboard
       - key: FAILURE_RATE
         value: '0.1'
+      - key: NODE_ENV
+        value: production
