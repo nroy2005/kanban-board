@@ -67,13 +67,14 @@ it('restores search and filters from the URL on load (refresh)', async () => {
   expect(screen.getByRole('checkbox', { name: 'Karan' })).toBeChecked();
   await waitFor(() => expect(visibleTitles()).toEqual(['Fix CSV export']));
   // Counts show filtered/total.
-  expect(todo().getByLabelText('0 of 3 tasks shown')).toHaveTextContent('0/3');
+  expect(todo().getByText('0 of 3 tasks shown')).toBeInTheDocument();
+  expect(todo().getByText('0/3')).toHaveAttribute('aria-hidden', 'true');
 });
 
 it('writes debounced search and toggled filters to the URL', async () => {
   seedBoard();
   await openAt('/');
-  expect(todo().getByLabelText('3 tasks')).toBeInTheDocument();
+  expect(todo().getByText('3 tasks')).toBeInTheDocument();
 
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'fix' } });
   expect(urlSearch()).toBe(''); // not yet: debounced
@@ -88,7 +89,7 @@ it('writes debounced search and toggled filters to the URL', async () => {
   expect(urlParam('priority')).toBe('medium,high');
   expect(urlParam('assignee')).toBe('Meera');
   await waitFor(() => expect(visibleTitles()).toEqual(['Fix drag flicker']));
-  expect(todo().getByLabelText('1 of 3 tasks shown')).toBeInTheDocument();
+  expect(todo().getByText('1 of 3 tasks shown')).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('checkbox', { name: 'medium' })); // toggle off
   expect(urlParam('priority')).toBe('high');
