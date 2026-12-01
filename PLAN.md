@@ -1,5 +1,3 @@
-Classification: PUBLIC | Version Date: 2026-12-01 | Status: DRAFT
-
 # Implementation Plan
 
 Deadline: submit by **14:00**. Feature freeze at 12:45, deploy by 13:15, README and buffer until 14:00.
