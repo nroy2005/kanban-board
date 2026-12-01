@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
@@ -174,6 +177,37 @@ describe('DELETE /api/tasks/:id', () => {
 
   it('400 on non-uuid id', async () => {
     await api().delete('/api/tasks/abc').expect(400);
+  });
+});
+
+describe('static web app caching', () => {
+  it('no-cache for index.html and the SPA fallback; immutable for hashed /assets', async () => {
+    // A fixture shaped like `vite build` output.
+    const dist = await mkdtemp(join(tmpdir(), 'web-dist-'));
+    await mkdir(join(dist, 'assets'));
+    await writeFile(join(dist, 'index.html'), '<!doctype html><div id="root"></div>');
+    await writeFile(join(dist, 'assets', 'index-abc123.js'), 'console.log(1)');
+    await writeFile(join(dist, 'favicon.svg'), '<svg/>');
+    const web = await buildApp({ db, webDist: dist });
+    await web.ready();
+    try {
+      const get = (path: string) => request(web.server).get(path).expect(200);
+      for (const path of ['/', '/index.html', '/board/some/client/route']) {
+        const res = await get(path);
+        expect(res.headers['content-type'], path).toMatch(/^text\/html/);
+        expect(res.headers['cache-control'], path).toBe('no-cache');
+      }
+      const asset = await get('/assets/index-abc123.js');
+      expect(asset.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+      // Unhashed files outside assets/ revalidate too.
+      expect((await get('/favicon.svg')).headers['cache-control']).toBe('no-cache');
+      // API 404s stay JSON, never the SPA.
+      const api404 = await request(web.server).get('/api/nope').expect(404);
+      expect(api404.body).toEqual({ error: 'Not found' });
+    } finally {
+      await web.close();
+      await rm(dist, { recursive: true, force: true });
+    }
   });
 });
 
