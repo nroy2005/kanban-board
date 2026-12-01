@@ -164,4 +164,4 @@ flowchart TB
 | CI | GitHub Actions |
 | Tests | Vitest, Testing Library, MSW (test-only fake API), Playwright (e2e) |
 
-Authored by: Engineering, Nyagrodhah Futures Pvt. Ltd.
+Authored by: Nilimesh Roy, Jadavpur University
