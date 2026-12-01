@@ -20,9 +20,12 @@ import {
 import { Toaster } from 'sonner';
 import { STATUSES, STATUS_LABELS, positionBetween, type Status, type Task } from '@kanban/shared';
 import { columnDropId, computeDrop } from './drop';
+import { filterTasks } from './filters';
 import { LivePill, useEventStream } from './live';
 import { createTask, loadBoard, selectView, updateTask, useBoard } from './store';
 import { TaskDrawer } from './TaskDrawer';
+import { Toolbar } from './Toolbar';
+import { useBoardFilters } from './useBoardFilters';
 
 const PRIORITY_STYLES: Record<Task['priority'], string> = {
   low: 'bg-slate-100 text-slate-700',
@@ -43,6 +46,12 @@ export function App() {
   const server = useBoard((s) => s.server);
   const pending = useBoard((s) => s.pending);
   const view = useMemo(() => selectView({ server, pending }), [server, pending]);
+  const [filters, setFilters] = useBoardFilters();
+  const shown = useMemo(() => filterTasks(view, filters), [view, filters]);
+  const assignees = useMemo(
+    () => [...new Set(STATUSES.flatMap((s) => view[s].map((t) => t.assignee)))],
+    [view],
+  );
   const [openId, setOpenId] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const sensors = useSensors(
@@ -68,6 +77,7 @@ export function App() {
         <h1 className="text-2xl font-semibold text-slate-900">Kanban Board</h1>
         <LivePill />
       </div>
+      <Toolbar filters={filters} setFilters={setFilters} assignees={assignees} />
       {status === 'error' ? (
         <div role="alert" className="rounded-lg bg-red-50 p-4 text-red-800">
           Couldn&apos;t load the board.{' '}
@@ -95,7 +105,8 @@ export function App() {
               <Column
                 key={s}
                 status={s}
-                tasks={view[s]}
+                tasks={shown[s]}
+                all={view[s]}
                 loading={status === 'loading'}
                 onOpen={setOpenId}
               />
@@ -112,12 +123,17 @@ export function App() {
 
 function Column(props: {
   status: Status;
+  /** Visible (filtered) cards. */
   tasks: Task[];
+  /** The full column: totals and new-task positions ignore filters. */
+  all: Task[];
   loading: boolean;
   onOpen: (id: string) => void;
 }) {
   const headingId = useId();
   const label = STATUS_LABELS[props.status];
+  const shownCount = props.tasks.length;
+  const total = props.all.length;
   // The list itself is droppable, so an empty column still accepts cards.
   const { setNodeRef, isOver } = useDroppable({ id: columnDropId(props.status) });
   return (
@@ -132,9 +148,11 @@ function Column(props: {
         {!props.loading && (
           <span
             className="rounded-full bg-slate-100 px-2 text-sm text-slate-600"
-            aria-label={`${props.tasks.length} tasks`}
+            aria-label={
+              shownCount === total ? `${total} tasks` : `${shownCount} of ${total} tasks shown`
+            }
           >
-            {props.tasks.length}
+            {shownCount === total ? total : `${shownCount}/${total}`}
           </span>
         )}
       </header>
@@ -159,7 +177,7 @@ function Column(props: {
               ))}
             </ul>
           </SortableContext>
-          <NewTaskForm status={props.status} lastPosition={props.tasks.at(-1)?.position} />
+          <NewTaskForm status={props.status} lastPosition={props.all.at(-1)?.position} />
         </>
       )}
     </section>
