@@ -42,6 +42,7 @@ Browser (React)  ──REST (X-Client-Id)──▶  Fastify  ──Drizzle──
 - `pnpm --filter server db:migrate`: applies Drizzle migrations
 - Env (see `.env.example`): `DATABASE_URL` (Neon, `sslmode=require`), `PORT`, `FAILURE_RATE`
   (0–1; fraction of mutations that fail with 503. 0 locally and in tests, 0.1 in production)
+  and `CLIENT_IP_HEADER` (real client IP from a trusted proxy; `cf-connecting-ip` on Render, unset locally)
 - No local Docker: dev runs on Node directly against Neon. The Dockerfile is only built by Render.
 
 ## Conventions

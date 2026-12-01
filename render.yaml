@@ -12,3 +12,7 @@ services:
         value: '0.1'
       - key: NODE_ENV
         value: production
+      # onrender.com is served through Cloudflare, which sets this to the visitor's IP.
+      # Used for the rate limit and the SSE per-IP cap (X-Forwarded-For is spoofable on Render).
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip

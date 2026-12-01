@@ -211,6 +211,49 @@ describe('static web app caching', () => {
   });
 });
 
+describe('client IP for rate limiting', () => {
+  // An invalid body is rejected (400) after the rate limiter counted it, so nothing is written.
+  const hit = (target: Awaited<ReturnType<typeof buildApp>>, ip?: string) =>
+    target.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      payload: {},
+      headers: ip ? { 'cf-connecting-ip': ip } : {},
+    });
+  const remaining = (r: { headers: Record<string, unknown> }) =>
+    Number(r.headers['x-ratelimit-remaining']);
+
+  it('keys on the trusted proxy header when configured, generously', async () => {
+    const proxied = await buildApp({ db, clientIpHeader: 'cf-connecting-ip' });
+    try {
+      const a1 = await hit(proxied, '203.0.113.7');
+      expect(a1.statusCode).toBe(400);
+      expect(a1.headers['x-ratelimit-limit']).toBe('600');
+      expect(remaining(a1)).toBe(599);
+      expect(remaining(await hit(proxied, '203.0.113.7'))).toBe(remaining(a1) - 1);
+      // Another visitor behind the same proxy has their own bucket.
+      expect(remaining(await hit(proxied, '2001:db8::1'))).toBe(remaining(a1));
+      // Not an IP: falls back to the socket peer, not a bucket the client picks.
+      const junk = await hit(proxied, 'not-an-ip');
+      const peer = await hit(proxied);
+      expect(remaining(peer)).toBe(remaining(junk) - 1);
+    } finally {
+      await proxied.close();
+    }
+  });
+
+  it('ignores the header when not configured, so clients cannot pick their bucket', async () => {
+    const direct = await buildApp({ db });
+    try {
+      const first = await hit(direct, '203.0.113.7');
+      expect(remaining(first)).toBe(599);
+      expect(remaining(await hit(direct, '198.51.100.9'))).toBe(remaining(first) - 1);
+    } finally {
+      await direct.close();
+    }
+  });
+});
+
 describe('failure injection', () => {
   it('fails mutations with 503 unless X-No-Fail: 1; never fails GET', async () => {
     const flaky = await buildApp({ db, failureRate: 1 });
@@ -336,9 +379,9 @@ describe('GET /api/events', () => {
     await vi.waitFor(() => expect(bus.listeners.size).toBe(0));
   });
 
-  it('caps streams per IP at 10 and frees slots on disconnect', async () => {
+  it('caps streams per IP at 20 and frees slots on disconnect', async () => {
     await vi.waitFor(() => expect(bus.listeners.size).toBe(0));
-    const open = Array.from({ length: 10 }, openStream);
+    const open = Array.from({ length: 20 }, openStream);
     await Promise.all(open.map((s) => s.ready));
     const extra = openStream();
     expect((await extra.ready).statusCode).toBe(429);

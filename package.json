@@ -11,12 +11,15 @@
     "test": "pnpm -r test",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r typecheck && tsc -p e2e",
     "build": "pnpm --filter web build && pnpm --filter server build",
-    "start": "pnpm --filter server start"
+    "start": "pnpm --filter server start",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@kanban/shared": "workspace:*",
+    "@playwright/test": "^1.65.1",
     "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",

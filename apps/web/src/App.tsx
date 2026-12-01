@@ -205,20 +205,22 @@ function Column(props: {
           {label}
         </h2>
         {!props.loading && (
+          // aria-label isn't reliably read on a plain span: show the short form, read the long one.
           <span
             // Re-keyed on change so the pop replays.
             key={countText}
             className="inline-block rounded-full bg-slate-100 px-2 text-sm text-slate-600 motion-safe:animate-pop"
-            aria-label={
-              shownCount === total ? `${total} tasks` : `${shownCount} of ${total} tasks shown`
-            }
           >
-            {countText}
+            <span aria-hidden="true">{countText}</span>
+            <span className="sr-only">
+              {shownCount === total ? `${total} tasks` : `${shownCount} of ${total} tasks shown`}
+            </span>
           </span>
         )}
       </header>
       {props.loading ? (
-        <div aria-busy="true" aria-label={`Loading ${label}`} className="flex flex-col gap-2">
+        <div aria-busy="true" className="flex flex-col gap-2">
+          <span className="sr-only">Loading {label}…</span>
           {[0, 1, 2].map((i) => (
             <div
               key={i}
@@ -332,6 +334,7 @@ function TaskCard({ task, onOpen }: { task: Task; onOpen?: (id: string) => void 
         </span>
         {task.assignee && (
           <span
+            role="img"
             title={task.assignee}
             aria-label={`Assignee ${task.assignee}`}
             style={avatarStyle(task.assignee)}

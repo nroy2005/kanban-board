@@ -1,9 +1,18 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { expect, it } from 'vitest';
 import { POSITION_GAP, type Task } from '@kanban/shared';
 import { App } from './App';
 import { db } from './test-server';
+import { useBoardFilters } from './useBoardFilters';
 
 const seed = (title: string, over: Partial<Task> = {}) => {
   const t: Task = {
@@ -58,13 +67,14 @@ it('restores search and filters from the URL on load (refresh)', async () => {
   expect(screen.getByRole('checkbox', { name: 'Karan' })).toBeChecked();
   await waitFor(() => expect(visibleTitles()).toEqual(['Fix CSV export']));
   // Counts show filtered/total.
-  expect(todo().getByLabelText('0 of 3 tasks shown')).toHaveTextContent('0/3');
+  expect(todo().getByText('0 of 3 tasks shown')).toBeInTheDocument();
+  expect(todo().getByText('0/3')).toHaveAttribute('aria-hidden', 'true');
 });
 
 it('writes debounced search and toggled filters to the URL', async () => {
   seedBoard();
   await openAt('/');
-  expect(todo().getByLabelText('3 tasks')).toBeInTheDocument();
+  expect(todo().getByText('3 tasks')).toBeInTheDocument();
 
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'fix' } });
   expect(urlSearch()).toBe(''); // not yet: debounced
@@ -79,7 +89,7 @@ it('writes debounced search and toggled filters to the URL', async () => {
   expect(urlParam('priority')).toBe('medium,high');
   expect(urlParam('assignee')).toBe('Meera');
   await waitFor(() => expect(visibleTitles()).toEqual(['Fix drag flicker']));
-  expect(todo().getByLabelText('1 of 3 tasks shown')).toBeInTheDocument();
+  expect(todo().getByText('1 of 3 tasks shown')).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('checkbox', { name: 'medium' })); // toggle off
   expect(urlParam('priority')).toBe('high');
@@ -110,4 +120,14 @@ it('places a new task after the full column, not the last visible card', async (
   await waitFor(() =>
     expect([...db.values()].find((t) => t.title === 'New one')?.position).toBe(3 + POSITION_GAP),
   );
+});
+
+it('keeps both changes when two filter writes land before a re-render', () => {
+  // A chip click followed by the debounced search firing before React Router re-renders.
+  const { result } = renderHook(() => useBoardFilters(), { wrapper: MemoryRouter });
+  act(() => {
+    result.current[1]({ priority: ['high'] });
+    result.current[1]({ q: 'fix' }); // same, stale setFilters closure
+  });
+  expect(result.current[0]).toEqual({ q: 'fix', priority: ['high'], assignee: [] });
 });

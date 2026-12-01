@@ -49,10 +49,12 @@ it('renders the four columns in order with counts and card details', async () =>
   await renderBoard();
   const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
   expect(headings).toEqual(['Backlog', 'Todo', 'In Progress', 'Done']);
-  expect(column('Todo').getByLabelText('1 tasks')).toBeInTheDocument();
+  expect(column('Todo').getByText('1 tasks')).toBeInTheDocument();
   expect(column('Todo').getByText('Existing')).toBeInTheDocument();
   expect(column('Todo').getByText('low')).toBeInTheDocument();
-  expect(column('Todo').getByText('AL')).toBeInTheDocument();
+  expect(column('Todo').getByRole('img', { name: 'Assignee Ada Lovelace' })).toHaveTextContent(
+    'AL',
+  );
 });
 
 it('shows an error state with retry when the board fails to load', async () => {

@@ -9,7 +9,7 @@ import {
   type TaskPatch,
 } from '@kanban/shared';
 
-/** One id per tab; the server echoes it as `originClientId` so we can skip our own SSE events. */
+/** One id per tab; the server echoes it as the event's `clientId` so we can skip our own SSE events. */
 export const clientId = crypto.randomUUID();
 
 export class ApiError extends Error {
