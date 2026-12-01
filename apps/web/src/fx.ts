@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { useBoard, type BoardState } from './store';
+import { onRollback, useBoard, type BoardState } from './store';
 
 /**
  * Visual cues derived from store transitions, without touching store logic.
@@ -26,31 +26,22 @@ function mark(kind: keyof Fx, ids: string[], ms: number) {
 }
 
 /**
- * - Remote change: a `server` entry changed without one of our mutations for it settling in
- *   the same update. Own echoes never reach `server` (applyEvent skips them), so what is left
- *   is another client's create/update, or a reconnect refetch catching up on them.
- * - Rollback: one of our mutations left `pending` while `server` for that task stayed the same.
- *   ponytail: a success whose response is older than a remote event also leaves `server` as is
- *   and shakes once; tell them apart only if the store ever exposes the failure itself.
+ * Remote change: a `server` entry changed without one of our mutations for it settling in
+ * the same update. Own echoes never reach `server` (applyEvent skips them), so what is left
+ * is another client's create/update, or a reconnect refetch catching up on them.
  */
-export function diffFx(prev: BoardState, next: BoardState): { flash: string[]; shake: string[] } {
-  if (prev.status !== 'ready') return { flash: [], shake: [] }; // first load: nothing is "new"
-  const settled = prev.pending.filter((m) => !next.pending.includes(m));
-  const own = new Set(settled.map((m) => m.taskId));
-  const flash =
-    next.server === prev.server
-      ? []
-      : Object.keys(next.server).filter(
-          (id) => next.server[id] !== prev.server[id] && !own.has(id),
-        );
-  const shake = settled
-    .filter((m) => m.kind !== 'create' && next.server[m.taskId] === prev.server[m.taskId])
-    .map((m) => m.taskId);
-  return { flash, shake };
+export function remoteChanges(prev: BoardState, next: BoardState): string[] {
+  if (prev.status !== 'ready' || next.server === prev.server) return []; // first load: nothing is "new"
+  const own = new Set(prev.pending.filter((m) => !next.pending.includes(m)).map((m) => m.taskId));
+  return Object.keys(next.server).filter(
+    (id) => next.server[id] !== prev.server[id] && !own.has(id),
+  );
 }
 
-useBoard.subscribe((next, prev) => {
-  const { flash, shake } = diffFx(prev, next);
-  mark('flash', flash, FLASH_MS);
-  mark('shake', shake, SHAKE_MS);
+useBoard.subscribe((next, prev) => mark('flash', remoteChanges(prev, next), FLASH_MS));
+
+// Shake only on a real failure + rollback, signalled by the store's failure path.
+// A failed create has no card left to shake.
+onRollback((m) => {
+  if (m.kind !== 'create') mark('shake', [m.taskId], SHAKE_MS);
 });
