@@ -111,7 +111,7 @@ it('deletes a task after confirmation', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Delete task' }));
   expect(db.has(t.id)).toBe(true); // cancelled
   fireEvent.click(screen.getByRole('button', { name: 'Delete task' }));
-  expect(screen.queryByText('Existing')).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText('Existing')).not.toBeInTheDocument());
   await waitFor(() => expect(db.has(t.id)).toBe(false));
   confirm.mockRestore();
 });
@@ -154,7 +154,7 @@ it('rolls back a failed delete', async () => {
   await renderBoard();
   fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Delete task' }));
-  expect(screen.queryByText('Existing')).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText('Existing')).not.toBeInTheDocument());
   release();
   expect(await column('Todo').findByText('Existing')).toBeInTheDocument();
   expect(await screen.findByText(/Delete failed/)).toBeInTheDocument();

@@ -56,7 +56,7 @@ it('restores search and filters from the URL on load (refresh)', async () => {
   expect(screen.getByRole('checkbox', { name: 'high' })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: 'low' })).not.toBeChecked();
   expect(screen.getByRole('checkbox', { name: 'Karan' })).toBeChecked();
-  expect(visibleTitles()).toEqual(['Fix CSV export']);
+  await waitFor(() => expect(visibleTitles()).toEqual(['Fix CSV export']));
   // Counts show filtered/total.
   expect(todo().getByLabelText('0 of 3 tasks shown')).toHaveTextContent('0/3');
 });
@@ -69,14 +69,16 @@ it('writes debounced search and toggled filters to the URL', async () => {
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'fix' } });
   expect(urlSearch()).toBe(''); // not yet: debounced
   await waitFor(() => expect(urlSearch()).toBe('?q=fix'));
-  expect(visibleTitles()).toEqual(['Fix drag flicker', 'Fix login', 'Fix CSV export']);
+  await waitFor(() =>
+    expect(visibleTitles()).toEqual(['Fix drag flicker', 'Fix login', 'Fix CSV export']),
+  );
 
   fireEvent.click(screen.getByRole('checkbox', { name: 'high' }));
   fireEvent.click(screen.getByRole('checkbox', { name: 'medium' }));
   fireEvent.click(screen.getByRole('checkbox', { name: 'Meera' }));
   expect(urlParam('priority')).toBe('medium,high');
   expect(urlParam('assignee')).toBe('Meera');
-  expect(visibleTitles()).toEqual(['Fix drag flicker']);
+  await waitFor(() => expect(visibleTitles()).toEqual(['Fix drag flicker']));
   expect(todo().getByLabelText('1 of 3 tasks shown')).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('checkbox', { name: 'medium' })); // toggle off
@@ -91,12 +93,12 @@ it('offers assignees from the tasks and clears everything', async () => {
     'Karan',
     'Meera',
   ]);
-  expect(visibleTitles()).toEqual([]);
+  await waitFor(() => expect(visibleTitles()).toEqual([]));
 
   fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
   expect(urlSearch()).toBe('');
   expect(screen.getByRole('searchbox')).toHaveValue('');
-  expect(visibleTitles()).toHaveLength(4);
+  await waitFor(() => expect(visibleTitles()).toHaveLength(4));
   expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
 });
 

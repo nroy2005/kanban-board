@@ -176,6 +176,14 @@ export function connectEvents(): () => void {
   };
 }
 
+const rollbackListeners = new Set<(m: Mutation) => void>();
+
+/** Subscribe to mutations that failed and were rolled back (only the failure path emits). */
+export function onRollback(fn: (m: Mutation) => void): () => void {
+  rollbackListeners.add(fn);
+  return () => rollbackListeners.delete(fn);
+}
+
 const dropPending = (s: BoardState, id: string) => s.pending.filter((p) => p.mutationId !== id);
 
 async function run(
@@ -197,6 +205,7 @@ async function run(
     // Already gone from pending: a remote delete superseded it, and that has its own notice.
     if (!useBoard.getState().pending.includes(m)) return;
     useBoard.setState((s) => ({ pending: dropPending(s, m.mutationId) }));
+    for (const fn of rollbackListeners) fn(m);
     toast.error(`${label} failed: ${e instanceof Error ? e.message : 'unknown error'}`, {
       action: { label: 'Retry', onClick: retry },
     });

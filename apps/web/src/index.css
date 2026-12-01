@@ -1,1 +1,45 @@
 @import 'tailwindcss';
+
+/* Used with Tailwind's motion-safe: variant, so prefers-reduced-motion turns them off. */
+@theme {
+  --animate-shake: shake 300ms ease-in-out;
+  --animate-glow: glow 1200ms ease-out forwards;
+  --animate-pop: pop 300ms ease-out;
+  --animate-shimmer: shimmer 1.4s linear infinite;
+
+  @keyframes shake {
+    0%,
+    100% {
+      transform: translateX(0);
+    }
+    20%,
+    60% {
+      transform: translateX(-6px);
+    }
+    40%,
+    80% {
+      transform: translateX(6px);
+    }
+  }
+  @keyframes glow {
+    from {
+      box-shadow: 0 0 0 3px rgb(56 189 248 / 0.7);
+    }
+    to {
+      box-shadow: 0 0 0 3px rgb(56 189 248 / 0);
+    }
+  }
+  @keyframes pop {
+    50% {
+      transform: scale(1.25);
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+}
