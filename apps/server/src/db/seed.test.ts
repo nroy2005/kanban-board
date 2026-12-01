@@ -7,9 +7,11 @@ import { STATUSES } from '@kanban/shared';
 import { tasks } from './schema';
 import { seedIfEmpty } from './seed';
 
+// WASM Postgres boot + migrations at module level, outside the 5 s per-test timeout (as in app.test.ts).
+const db = drizzle(new PGlite());
+await migrate(db, { migrationsFolder: fileURLToPath(new URL('../../drizzle', import.meta.url)) });
+
 it('seeds 12 tasks across all columns once, then skips', async () => {
-  const db = drizzle(new PGlite());
-  await migrate(db, { migrationsFolder: fileURLToPath(new URL('../../drizzle', import.meta.url)) });
   expect(await seedIfEmpty(db)).toBe(12);
   expect(await seedIfEmpty(db)).toBe(0);
   const rows = await db.select().from(tasks);
