@@ -41,7 +41,7 @@ Browser (React)  ──REST (X-Client-Id)──▶  Fastify  ──Drizzle──
 - `pnpm typecheck`: `tsc` in every package
 - `pnpm --filter server db:migrate`: applies Drizzle migrations
 - Env (see `.env.example`): `DATABASE_URL` (Neon, `sslmode=require`), `PORT`, `FAILURE_RATE`
-  (0–1; fraction of mutations that fail with 500. 0 locally and in tests, 0.1 in production)
+  (0–1; fraction of mutations that fail with 503. 0 locally and in tests, 0.1 in production)
 - No local Docker: dev runs on Node directly against Neon. The Dockerfile is only built by Render.
 
 ## Conventions
