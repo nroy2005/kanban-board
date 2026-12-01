@@ -1,12 +1,16 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { setupServer } from 'msw/node';
+import { MotionGlobalConfig } from 'motion/react';
 import { afterAll, afterEach, beforeAll } from 'vitest';
 import type { BoardEvent } from '@kanban/shared';
 import { db, handlers } from './test-server';
 import { useBoard } from './store';
 
 export const server = setupServer(...handlers);
+
+// Enter/exit animations finish instantly in tests.
+MotionGlobalConfig.skipAnimations = true;
 
 /** jsdom has no EventSource. Like the real server, it sends board.resync on connect. */
 export class FakeEventSource {
