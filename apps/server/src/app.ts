@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
+import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -25,7 +26,10 @@ import { tasks } from './db/schema';
 export type Db = PgDatabase<PgQueryResultHKT>;
 
 // apps/server/{src,dist} -> apps/web/dist in both dev and the Docker image.
-const webDist = fileURLToPath(new URL('../../web/dist', import.meta.url));
+const defaultWebDist = fileURLToPath(new URL('../../web/dist', import.meta.url));
+
+// Vite content-hashes everything under assets/, so it can be cached forever; index.html must revalidate.
+const IMMUTABLE = 'public, max-age=31536000, immutable';
 
 const IdParams = z.object({ id: z.uuid() });
 const toTask = (row: typeof tasks.$inferSelect): Task =>
@@ -45,10 +49,13 @@ export async function buildApp({
   db,
   failureRate = 0,
   bus = new EventBus(),
+  webDist = defaultWebDist,
 }: {
   db: Db;
   failureRate?: number;
   bus?: EventBus;
+  /** Built web app to serve; tests point this at a fixture. */
+  webDist?: string;
 }) {
   // Trust exactly one proxy hop (Render), so req.ip is the real client and X-Forwarded-For can't be spoofed.
   const app = Fastify({
@@ -187,7 +194,17 @@ export async function buildApp({
   });
 
   const serveWeb = existsSync(webDist);
-  if (serveWeb) await app.register(fastifyStatic, { root: webDist });
+  if (serveWeb) {
+    await app.register(fastifyStatic, {
+      root: webDist,
+      cacheControl: false, // set below instead of the default `public, max-age=0`
+      // Applies to direct hits and to reply.sendFile, so the SPA fallback gets no-cache too.
+      setHeaders: (reply, path) => {
+        const hashed = relative(webDist, path).split(/[\\/]/)[0] === 'assets';
+        reply.header('Cache-Control', hashed ? IMMUTABLE : 'no-cache');
+      },
+    });
+  }
 
   app.setNotFoundHandler((req, reply) => {
     if (serveWeb && req.method === 'GET' && !req.url.startsWith('/api/')) {

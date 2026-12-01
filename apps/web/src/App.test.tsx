@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { MemoryRouter } from 'react-router';
 import type { Task } from '@kanban/shared';
 import { expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -39,7 +40,7 @@ function failLater(method: 'post' | 'patch' | 'delete', path: string) {
 }
 
 async function renderBoard() {
-  render(<App />);
+  render(<App />, { wrapper: MemoryRouter });
   await screen.findAllByRole('list');
 }
 
@@ -60,7 +61,7 @@ it('shows an error state with retry when the board fails to load', async () => {
       once: true,
     }),
   );
-  render(<App />);
+  render(<App />, { wrapper: MemoryRouter });
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
   expect(await screen.findAllByRole('list')).toHaveLength(4);
 });
