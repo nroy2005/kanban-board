@@ -19,15 +19,16 @@ Browser (React)  ──REST (X-Client-Id)──▶  Fastify  ──Drizzle──
 | UI       | React 18, TypeScript, Vite, Tailwind, dnd-kit, React Router |
 | State    | Zustand (`server` layer + `pending` layer) |
 | Contract | `packages/shared`: TS types + Zod schemas |
-| API      | Node 20, Fastify, Zod |
+| API      | Node 24, Fastify, Zod |
 | Data     | Drizzle ORM, PostgreSQL |
-| Deploy   | Render web service (serves API + built web), Neon Postgres |
+| Deploy   | Render Docker web service (`render.yaml`; serves API + built web), Neon Postgres |
 
 ## Layout (pnpm workspaces)
 
 - `apps/web`: frontend
 - `apps/server`: API, SSE, DB access; in production it also serves `apps/web/dist`
-- `packages/shared`: Task type, Zod schemas, event types, fractional-index helper
+- `packages/shared`: Task type, Zod schemas, event types, fractional-index helper. Ships TS source.
+  **Frozen after P1**: change it only with a clear reason in the PR.
 
 ## Commands
 
@@ -35,10 +36,13 @@ Browser (React)  ──REST (X-Client-Id)──▶  Fastify  ──Drizzle──
 - `pnpm dev`: web (Vite) and server (tsx watch) together; Vite proxies `/api` to the server
 - `pnpm test`: Vitest in all packages
 - `pnpm test:e2e`: Playwright (one smoke test)
-- `pnpm lint`: ESLint + `tsc --noEmit`
-- `pnpm build`: builds shared, then web, then server
+- `pnpm lint`: ESLint + Prettier check (`pnpm format` to fix)
+- `pnpm build`: web (Vite), then server (tsup bundles all deps, incl. shared, into one file)
+- `pnpm typecheck`: `tsc` in every package
 - `pnpm --filter server db:migrate`: applies Drizzle migrations
-- Env: `DATABASE_URL`, `PORT`, `FAIL_RATE` (0–1; the server fails that fraction of mutations at random)
+- Env (see `.env.example`): `DATABASE_URL` (Neon, `sslmode=require`), `PORT`, `FAILURE_RATE`
+  (0–1; fraction of mutations that fail with 500. 0 locally and in tests, 0.1 in production)
+- No local Docker: dev runs on Node directly against Neon. The Dockerfile is only built by Render.
 
 ## Conventions
 
