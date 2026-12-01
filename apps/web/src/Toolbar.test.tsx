@@ -1,9 +1,18 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { expect, it } from 'vitest';
 import { POSITION_GAP, type Task } from '@kanban/shared';
 import { App } from './App';
 import { db } from './test-server';
+import { useBoardFilters } from './useBoardFilters';
 
 const seed = (title: string, over: Partial<Task> = {}) => {
   const t: Task = {
@@ -110,4 +119,14 @@ it('places a new task after the full column, not the last visible card', async (
   await waitFor(() =>
     expect([...db.values()].find((t) => t.title === 'New one')?.position).toBe(3 + POSITION_GAP),
   );
+});
+
+it('keeps both changes when two filter writes land before a re-render', () => {
+  // A chip click followed by the debounced search firing before React Router re-renders.
+  const { result } = renderHook(() => useBoardFilters(), { wrapper: MemoryRouter });
+  act(() => {
+    result.current[1]({ priority: ['high'] });
+    result.current[1]({ q: 'fix' }); // same, stale setFilters closure
+  });
+  expect(result.current[0]).toEqual({ q: 'fix', priority: ['high'], assignee: [] });
 });
