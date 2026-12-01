@@ -1,6 +1,13 @@
 import { http, HttpResponse } from 'msw';
-import { TaskCreateSchema, type Task, type TaskPatch } from '@kanban/shared';
-import { describe, expect, it } from 'vitest';
+import {
+  TaskCreateSchema,
+  type BoardEvent,
+  type Status,
+  type Task,
+  type TaskPatch,
+} from '@kanban/shared';
+import { toast } from 'sonner';
+import { describe, expect, it, vi } from 'vitest';
 import { db } from './test-server';
 import { server as msw } from './test-setup';
 import { clientId } from './api';
@@ -9,6 +16,7 @@ import {
   createTask,
   deleteTask,
   loadBoard,
+  onRemoteDelete,
   selectView,
   updateTask,
   useBoard,
@@ -259,40 +267,145 @@ describe('real-time events', () => {
     });
   const serverTask = (n: number) => useBoard.getState().server[id(n)];
 
-  it('applies remote create, update and delete to server', () => {
-    ready();
-    applyEvent({ type: 'task.created', task: task(1), ...meta });
-    expect(serverTask(1)?.title).toBe('Task 1');
-    applyEvent({ type: 'task.updated', task: task(1, { title: 'Remote', version: 2 }), ...meta });
-    expect(serverTask(1)?.title).toBe('Remote');
-    applyEvent({ type: 'task.deleted', taskId: id(1), version: 3, ...meta });
-    expect(serverTask(1)).toBeUndefined();
-    expect(useBoard.getState().known[id(1)]).toBe(3);
+  const updated = (n: number, over: Partial<Task>, from = other): BoardEvent => ({
+    type: 'task.updated',
+    task: task(n, over),
+    ...meta,
+    clientId: from,
+  });
+  const deleted = (n: number, version: number): BoardEvent => ({
+    type: 'task.deleted',
+    taskId: id(n),
+    version,
+    ...meta,
+  });
+  const move = (n: number, status: Status, position: number) => patch(n, { status, position });
+
+  type Case = {
+    name: string;
+    given: Task[];
+    pending?: Mutation[];
+    events: BoardEvent[];
+    /** Expected folded columns (only the ones listed are checked). */
+    view: Partial<Record<Status, Partial<Task>[]>>;
+    pendingLeft?: number;
+    removed?: string[];
+  };
+
+  const cases: Case[] = [
+    {
+      name: 'remote create appears',
+      given: [],
+      events: [{ type: 'task.created', task: task(1), ...meta }],
+      view: { backlog: [{ title: 'Task 1' }] },
+    },
+    {
+      name: 'own echo is skipped',
+      given: [task(1)],
+      events: [updated(1, { title: 'Echo', version: 2 }, clientId)],
+      view: { backlog: [{ title: 'Task 1' }] },
+    },
+    {
+      name: 'stale version (<= known) is dropped',
+      given: [task(1, { title: 'v3', version: 3 })],
+      events: [updated(1, { title: 'v2', version: 2 }), updated(1, { title: 'v3b', version: 3 })],
+      view: { backlog: [{ title: 'v3' }] },
+    },
+    {
+      name: 'out-of-order updates: the newest version wins',
+      given: [task(1)],
+      events: [updated(1, { title: 'v3', version: 3 }), updated(1, { title: 'v2', version: 2 })],
+      view: { backlog: [{ title: 'v3' }] },
+    },
+    {
+      name: 'out-of-order update after a delete does not resurrect it (tombstone)',
+      given: [task(1)],
+      events: [deleted(1, 4), updated(1, { title: 'late', version: 3 })],
+      view: { backlog: [] },
+      removed: [id(1)],
+    },
+    {
+      name: 'remote update during my pending drag: card stays where dropped, remote fields show',
+      given: [task(1), task(2, { status: 'done', position: 5 })],
+      pending: [move(1, 'done', 1)],
+      events: [updated(1, { title: 'Remote', priority: 'high', version: 2 })],
+      view: {
+        backlog: [],
+        done: [{ id: id(1), title: 'Remote', priority: 'high' }, { id: id(2) }],
+      },
+      pendingLeft: 1,
+    },
+    {
+      name: 'remote update to the field I am editing: my pending value wins',
+      given: [task(1)],
+      pending: [patch(1, { title: 'Mine' })],
+      events: [updated(1, { title: 'Theirs', assignee: 'Bo', version: 2 })],
+      view: { backlog: [{ title: 'Mine', assignee: 'Bo' }] },
+      pendingLeft: 1,
+    },
+    {
+      name: 'remote delete during my edit: task removed and only its edits dropped',
+      given: [task(1), task(2)],
+      pending: [patch(1, { title: 'Mine' }), patch(2, { title: 'Other' })],
+      events: [deleted(1, 2)],
+      view: { backlog: [{ id: id(2), title: 'Other' }] },
+      pendingLeft: 1,
+      removed: [id(1)],
+    },
+    {
+      name: 'stale delete is ignored and keeps my edit',
+      given: [task(1, { version: 5 })],
+      pending: [patch(1, { title: 'Mine' })],
+      events: [deleted(1, 3)],
+      view: { backlog: [{ title: 'Mine' }] },
+      pendingLeft: 1,
+    },
+  ];
+
+  it.each(cases)(
+    '$name',
+    ({ given, pending = [], events, view, pendingLeft = 0, removed = [] }) => {
+      ready(...given);
+      useBoard.setState({ pending });
+      events.forEach(applyEvent);
+      const s = useBoard.getState();
+      const v = selectView(s);
+      for (const [status, expected] of Object.entries(view)) {
+        expect(v[status as Status]).toMatchObject(expected);
+      }
+      expect(s.pending).toHaveLength(pendingLeft);
+      for (const r of removed) expect(s.server[r]).toBeUndefined();
+    },
+  );
+
+  it('notifies remote-delete listeners, but not for own echoes or stale deletes', () => {
+    ready(task(1, { version: 2 }));
+    const seen: string[] = [];
+    const off = onRemoteDelete((tid) => seen.push(tid));
+    applyEvent({ ...deleted(1, 3), clientId });
+    applyEvent(deleted(1, 2));
+    applyEvent(deleted(1, 3));
+    off();
+    expect(seen).toEqual([id(1)]);
   });
 
-  it('skips its own echoes', () => {
+  it('an edit dropped by a remote delete does not toast when its request then fails', async () => {
     ready(task(1));
-    applyEvent({
-      type: 'task.updated',
-      task: task(1, { title: 'Echo', version: 2 }),
-      ...meta,
-      clientId,
-    });
-    expect(serverTask(1)?.title).toBe('Task 1');
-  });
-
-  it('drops stale and out-of-order events', () => {
-    ready(task(1, { version: 3, title: 'v3' }));
-    applyEvent({ type: 'task.updated', task: task(1, { version: 2, title: 'v2' }), ...meta });
-    applyEvent({ type: 'task.updated', task: task(1, { version: 3, title: 'v3 again' }), ...meta });
-    expect(serverTask(1)?.title).toBe('v3');
-  });
-
-  it('keeps a tombstone: a late older update does not resurrect a deleted task', () => {
-    ready(task(1));
-    applyEvent({ type: 'task.deleted', taskId: id(1), version: 3, ...meta });
-    applyEvent({ type: 'task.updated', task: task(1, { version: 2 }), ...meta });
-    expect(serverTask(1)).toBeUndefined();
+    const toastError = vi.spyOn(toast, 'error');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    msw.use(
+      http.patch('/api/tasks/:id', async () => {
+        await gate;
+        return HttpResponse.json({ error: 'Task not found' }, { status: 404 });
+      }),
+    );
+    const edit = updateTask(id(1), { title: 'Mine' });
+    applyEvent(deleted(1, 2));
+    release();
+    await edit;
+    expect(toastError).not.toHaveBeenCalled();
+    toastError.mockRestore();
   });
 
   it('records a tombstone for our own successful delete', async () => {
@@ -300,22 +413,8 @@ describe('real-time events', () => {
     ready(task(1));
     await deleteTask(id(1));
     expect(useBoard.getState().known[id(1)]).toBe(2);
-    applyEvent({ type: 'task.updated', task: task(1, { version: 2 }), ...meta });
+    applyEvent(updated(1, { version: 2 }));
     expect(serverTask(1)).toBeUndefined();
-  });
-
-  it('a remote edit to one field and a pending local edit to another both show', () => {
-    ready(task(1));
-    useBoard.setState({ pending: [patch(1, { priority: 'high' })] });
-    applyEvent({
-      type: 'task.updated',
-      task: task(1, { title: 'Remote title', version: 2 }),
-      ...meta,
-    });
-    expect(selectView(useBoard.getState()).backlog[0]).toMatchObject({
-      title: 'Remote title',
-      priority: 'high',
-    });
   });
 
   it('a board snapshot does not overwrite newer events received during the fetch', async () => {

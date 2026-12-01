@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -20,7 +20,8 @@ import {
 import { Toaster } from 'sonner';
 import { STATUSES, STATUS_LABELS, positionBetween, type Status, type Task } from '@kanban/shared';
 import { columnDropId, computeDrop } from './drop';
-import { connectEvents, createTask, loadBoard, selectView, updateTask, useBoard } from './store';
+import { LivePill, useEventStream } from './live';
+import { createTask, loadBoard, selectView, updateTask, useBoard } from './store';
 import { TaskDrawer } from './TaskDrawer';
 
 const PRIORITY_STYLES: Record<Task['priority'], string> = {
@@ -56,14 +57,17 @@ export function App() {
   };
 
   // The stream's board.resync triggers the (re)load, so no event can fall into the gap.
-  useEffect(() => connectEvents(), []);
+  useEventStream();
 
   const openTask = openId ? find(openId) : undefined;
   const dragTask = dragId ? find(dragId) : undefined;
 
   return (
     <main className="min-h-screen bg-slate-100 p-6">
-      <h1 className="mb-4 text-2xl font-semibold text-slate-900">Kanban Board</h1>
+      <div className="mb-4 flex items-center gap-3">
+        <h1 className="text-2xl font-semibold text-slate-900">Kanban Board</h1>
+        <LivePill />
+      </div>
       {status === 'error' ? (
         <div role="alert" className="rounded-lg bg-red-50 p-4 text-red-800">
           Couldn&apos;t load the board.{' '}

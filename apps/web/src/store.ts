@@ -27,6 +27,8 @@ export type BoardState = {
   pending: Mutation[];
   /** Highest version seen per task id; kept after a delete as a tombstone. */
   known: Record<string, number>;
+  /** The event stream is open. */
+  live: boolean;
   status: 'loading' | 'error' | 'ready';
 };
 
@@ -34,6 +36,7 @@ export const useBoard = create<BoardState>()(() => ({
   server: {},
   pending: [],
   known: {},
+  live: false,
   status: 'loading',
 }));
 
@@ -113,15 +116,31 @@ export async function loadBoard(): Promise<void> {
   }
 }
 
+const remoteDeleteListeners = new Set<(taskId: string) => void>();
+
+/** Subscribe to deletes made by someone else (e.g. to close a drawer showing that task). */
+export function onRemoteDelete(fn: (taskId: string) => void): () => void {
+  remoteDeleteListeners.add(fn);
+  return () => remoteDeleteListeners.delete(fn);
+}
+
 /** Applies one SSE event to `server` only. */
 export function applyEvent(e: BoardEvent): void {
   if (e.type === 'board.resync') return void loadBoard();
   if (e.clientId === clientId) return; // our own echo: the HTTP response already applied it
-  useBoard.setState((s) =>
-    e.type === 'task.deleted'
-      ? put(s, e.taskId, e.version, null)
-      : put(s, e.task.id, e.task.version, e.task),
-  );
+  if (e.type !== 'task.deleted') {
+    useBoard.setState((s) => put(s, e.task.id, e.task.version, e.task));
+    return;
+  }
+  const { taskId, version } = e;
+  if (version <= (useBoard.getState().known[taskId] ?? -1)) return; // stale
+  // Notify first, while a drawer showing the task is still mounted.
+  for (const fn of remoteDeleteListeners) fn(taskId);
+  // The remote delete wins: our in-flight edits to it are dropped (their responses are ignored).
+  useBoard.setState((s) => ({
+    ...put(s, taskId, version, null),
+    pending: s.pending.filter((p) => p.taskId !== taskId),
+  }));
 }
 
 const RECONNECT_MS = 5000;
@@ -132,6 +151,7 @@ export function connectEvents(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const open = () => {
     es = new EventSource('/api/events');
+    es.onopen = () => useBoard.setState({ live: true });
     es.onmessage = (m: MessageEvent<string>) => {
       try {
         const e = BoardEventSchema.safeParse(JSON.parse(m.data));
@@ -141,6 +161,7 @@ export function connectEvents(): () => void {
       }
     };
     es.onerror = () => {
+      useBoard.setState({ live: false });
       // Stream unavailable before the first load: fall back to plain REST so the board still shows.
       if (useBoard.getState().status === 'loading') void loadBoard();
       // A non-200 (e.g. 429) closes the stream for good; retry ourselves.
@@ -151,6 +172,7 @@ export function connectEvents(): () => void {
   return () => {
     clearTimeout(timer);
     es.close();
+    useBoard.setState({ live: false });
   };
 }
 
@@ -172,6 +194,8 @@ async function run(
       pending: dropPending(s, m.mutationId),
     }));
   } catch (e) {
+    // Already gone from pending: a remote delete superseded it, and that has its own notice.
+    if (!useBoard.getState().pending.includes(m)) return;
     useBoard.setState((s) => ({ pending: dropPending(s, m.mutationId) }));
     toast.error(`${label} failed: ${e instanceof Error ? e.message : 'unknown error'}`, {
       action: { label: 'Retry', onClick: retry },
