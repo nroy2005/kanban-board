@@ -1,4 +1,4 @@
-Classification: PUBLIC | Version Date: 2026-12-01 | Status: DRAFT
+Classification: PUBLIC | Version Date: 2026-12-01 | Status: FINAL
 
 # Collaborative Kanban Board
 
@@ -23,8 +23,12 @@ pnpm install
 pnpm --filter server db:seed   # sample tasks, only if the table is empty (migrations run on server start)
 pnpm dev                       # web (Vite) + server (tsx watch); Vite proxies /api to the server
 pnpm test                      # Vitest in every package
+pnpm test:e2e                  # Playwright, against the real server and the .env database
 pnpm build                     # web bundle, then the server bundle that also serves it
 ```
+
+`pnpm test:e2e` builds the app and serves it on port 4519 with `FAILURE_RATE=0`, against the database in
+`.env`. The tests delete the tasks they create. The first run may need `pnpm exec playwright install chromium`.
 
 | Variable | Meaning |
 |----------|---------|
@@ -33,7 +37,8 @@ pnpm build                     # web bundle, then the server bundle that also se
 | `FAILURE_RATE` | Fraction (0–1) of mutating API requests that fail on purpose with 503. 0.1 in production, 0 locally and in tests |
 | `NODE_ENV` | `production` on Render (set in the Docker image and `render.yaml`); turns on request logging |
 
-Also available: `pnpm lint`, `pnpm typecheck`. CI runs lint, typecheck, test and build on every PR.
+Also available: `pnpm lint`, `pnpm typecheck`. CI runs lint, typecheck, test and build on every PR
+(the e2e tests need a database, so they run locally, not in CI).
 
 ## 3. What is complete and what is not
 
@@ -41,21 +46,34 @@ Also available: `pnpm lint`, `pnpm typecheck`. CI runs lint, typecheck, test and
 |---|------------------------|--------|
 | 1 | Board: fetch, group by status, create / edit / delete | Done |
 | 2 | Drag and drop between and within columns, persisted | Done (dnd-kit, keyboard support) |
-| 3 | Search by title, filter by priority and assignee, combined | (pending) |
+| 3 | Search by title, filter by priority and assignee, combined | Done (debounced search; filters combine with AND, any-of within one filter) |
 | 4 | Task details drawer: edit description, priority, assignee, status | Done (also title; delete with confirm) |
 | 5 | Optimistic updates with rollback and an error | Done |
 | 6 | Real-time create / update / delete from other users | Done (SSE) |
-| 7 | Search and filters in the URL, restored on refresh | (pending) |
-| – | End-to-end test | (pending) |
+| 7 | Search and filters in the URL, restored on refresh | Done (`?q=&priority=&assignee=`, written with history replace) |
+| – | End-to-end tests | Done: 3 Playwright tests (live sync across two browsers, drag to Done survives reload, filters survive reload) |
+
+Beyond the brief, UI polish:
+
+- **Remote-change glow:** a card created or updated by another user gets a short fading ring and an "updated live" label;
+  cards fade in and out on create and delete.
+- **Rollback shake:** a card shakes briefly when its request actually failed and was rolled back (signalled by the
+  store's failure path), never when a save succeeded but a newer remote version won.
+- **Drag feel:** a lifted drag overlay, smooth drop animation, and a highlighted target column.
+- **Reduced motion:** with `prefers-reduced-motion`, the shake, glow animation, shimmer, pulse and layout motion are off.
 
 Known gaps:
 
-- No authentication; assignee is free text.
+- No authentication; assignee is free text. An assignee name containing a comma can't be used as a filter.
 - Single server instance: the event bus is in-process (Postgres `LISTEN/NOTIFY` would be needed to scale out).
 - Same-field concurrent edits are last-write-wins.
 - No `Last-Event-ID` replay: on reconnect the client refetches the board instead.
 - No position rebalancing: positions are float midpoints, which lose precision after ~50 inserts into the same gap.
-- One e2e test only; the logic is covered by Vitest unit and component tests.
+- A lost response is undone until the next reconnect reloads the board: if a save reaches the server but its response
+  never arrives, the client rolls it back, and the server's event is skipped as our own echo.
+- No backpressure for slow event-stream clients: events are written to every open stream without a per-client buffer limit.
+- Render's proxy strips `X-Accel-Buffering`, but events still arrive promptly (verified for 45 s with heartbeats).
+- The e2e tests run locally against a real database, not in CI; the logic is covered by Vitest unit and component tests.
 
 ## 4. Optimistic updates and rollback
 
@@ -69,7 +87,8 @@ by position. A mutation is pushed to `pending` (the UI changes immediately), the
 
 - **Success:** the response is written into `server` (only if its version is newer), then the mutation leaves `pending`.
 - **Failure:** the mutation is removed from `pending` and a toast offers Retry. Rollback never restores a
-  whole-task snapshot, so other pending edits and remote changes that arrived meanwhile survive.
+  whole-task snapshot, so other pending edits and remote changes that arrived meanwhile survive. The card also
+  shakes briefly; the shake comes only from a real failure, not from a success that lost to a newer version.
 
 Example: a failed drag.
 
@@ -97,6 +116,7 @@ The browser opens `GET /api/events` (SSE). Rules:
 - **(Re)connect:** the server sends `board.resync` on every connection, and the client refetches the board then.
   Subscribing before fetching means no event falls into the gap; the snapshot is merged per task with the
   same version check, so events received mid-fetch are kept. A pill shows Live / Reconnecting.
+- **Visible, not intrusive:** a remote change only adds a short glow to the card; it never moves focus or touches a draft.
 
 ## 6. Coding agents used
 
@@ -134,7 +154,7 @@ flowchart TB
 
 | Layer | Technology |
 |-------|------------|
-| UI | React 18, TypeScript, Vite, Tailwind, dnd-kit, sonner |
+| UI | React 18, TypeScript, Vite, Tailwind, dnd-kit, motion, sonner, React Router (URL state) |
 | Client state | Zustand (`server` layer + `pending` layer) |
 | Contract | `packages/shared`: TypeScript types inferred from Zod schemas |
 | API | Node 24, Fastify, Zod |
@@ -142,6 +162,6 @@ flowchart TB
 | Data | Drizzle ORM, PostgreSQL (Neon) |
 | Deploy | Render Docker web service (`render.yaml`), serving API + built web |
 | CI | GitHub Actions |
-| Tests | Vitest, Testing Library, MSW (test-only fake API) |
+| Tests | Vitest, Testing Library, MSW (test-only fake API), Playwright (e2e) |
 
 Authored by: Engineering, Nyagrodhah Futures Pvt. Ltd.
