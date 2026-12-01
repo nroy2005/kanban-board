@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
@@ -43,21 +44,30 @@ const origin = (headers: Record<string, string | string[] | undefined>): Origin 
 });
 
 const HEARTBEAT_MS = 15_000;
-const MAX_STREAMS_PER_IP = 10;
+const MAX_STREAMS_PER_IP = 20;
+// Per client IP. Two people dragging fast is ~2 writes/s; this allows 10/s sustained.
+const WRITES_PER_MINUTE = 600;
 
 export async function buildApp({
   db,
   failureRate = 0,
   bus = new EventBus(),
   webDist = defaultWebDist,
+  clientIpHeader,
 }: {
   db: Db;
   failureRate?: number;
   bus?: EventBus;
   /** Built web app to serve; tests point this at a fixture. */
   webDist?: string;
+  /**
+   * Header holding the real client IP, set by a proxy we trust (Cloudflare's `cf-connecting-ip`
+   * on Render). Only enable it behind that proxy: anywhere else a client could set it itself.
+   */
+  clientIpHeader?: string;
 }) {
-  // Trust exactly one proxy hop (Render), so req.ip is the real client and X-Forwarded-For can't be spoofed.
+  // X-Forwarded-For: trust only the immediate proxy hop. Render appends to (never resets) the header,
+  // so trusting more would let a client spoof its IP. The real client IP comes from clientIp() below.
   const app = Fastify({
     logger: process.env.NODE_ENV === 'production',
     bodyLimit: 64 * 1024,
@@ -65,8 +75,14 @@ export async function buildApp({
   });
 
   await app.register(helmet);
-  await app.register(rateLimit, { global: false });
-  const limited = { rateLimit: { max: 120, timeWindow: '1 minute' } };
+  /** The real client: the trusted proxy's header when configured and valid, else the socket peer. */
+  const clientIp = (req: FastifyRequest): string => {
+    const v = clientIpHeader ? req.headers[clientIpHeader] : undefined;
+    return typeof v === 'string' && isIP(v) ? v : req.ip;
+  };
+
+  await app.register(rateLimit, { global: false, keyGenerator: clientIp });
+  const limited = { rateLimit: { max: WRITES_PER_MINUTE, timeWindow: '1 minute' } };
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof z.ZodError) {
@@ -161,11 +177,12 @@ export async function buildApp({
   });
 
   app.get('/api/events', (req, reply) => {
-    const count = perIp.get(req.ip) ?? 0;
+    const ip = clientIp(req);
+    const count = perIp.get(ip) ?? 0;
     if (count >= MAX_STREAMS_PER_IP) {
       return reply.code(429).send({ error: 'Too many event streams' } satisfies ErrorBody);
     }
-    perIp.set(req.ip, count + 1);
+    perIp.set(ip, count + 1);
 
     reply.hijack();
     const res = reply.raw;
@@ -187,9 +204,9 @@ export async function buildApp({
       clearInterval(heartbeat);
       unsubscribe();
       streams.delete(res);
-      const left = (perIp.get(req.ip) ?? 1) - 1;
-      if (left > 0) perIp.set(req.ip, left);
-      else perIp.delete(req.ip);
+      const left = (perIp.get(ip) ?? 1) - 1;
+      if (left > 0) perIp.set(ip, left);
+      else perIp.delete(ip);
     });
   });
 
