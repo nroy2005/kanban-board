@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Toaster } from 'sonner';
 import { STATUSES, STATUS_LABELS, positionBetween, type Status, type Task } from '@kanban/shared';
-import { createTask, loadBoard, selectView, useBoard } from './store';
+import { connectEvents, createTask, loadBoard, selectView, useBoard } from './store';
 import { TaskDrawer } from './TaskDrawer';
 
 const PRIORITY_STYLES: Record<Task['priority'], string> = {
@@ -25,9 +25,8 @@ export function App() {
   const view = useMemo(() => selectView({ server, pending }), [server, pending]);
   const [openId, setOpenId] = useState<string | null>(null);
 
-  useEffect(() => {
-    void loadBoard();
-  }, []);
+  // The stream's board.resync triggers the (re)load, so no event can fall into the gap.
+  useEffect(() => connectEvents(), []);
 
   const openTask = openId
     ? STATUSES.flatMap((s) => view[s]).find((t) => t.id === openId)

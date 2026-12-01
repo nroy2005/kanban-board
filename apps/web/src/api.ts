@@ -1,6 +1,7 @@
 import {
   BoardSchema,
   CLIENT_ID_HEADER,
+  MUTATION_ID_HEADER,
   ErrorBodySchema,
   TaskSchema,
   type Task,
@@ -27,7 +28,7 @@ async function request(
   mutationId?: string,
 ): Promise<unknown> {
   const headers: Record<string, string> = { [CLIENT_ID_HEADER]: clientId };
-  if (mutationId) headers['x-mutation-id'] = mutationId;
+  if (mutationId) headers[MUTATION_ID_HEADER] = mutationId;
   if (body !== undefined) headers['content-type'] = 'application/json';
   const res = await fetch(new URL(path, location.href), {
     method,

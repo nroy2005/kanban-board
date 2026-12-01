@@ -1,4 +1,4 @@
-// Temporary: stands in for apps/server until feat/api merges. Delete this folder after the merge.
+// Test-only fake of apps/server's REST API, built from the shared schemas.
 import { http, HttpResponse } from 'msw';
 import {
   BoardSchema,
@@ -10,17 +10,13 @@ import {
 } from '@kanban/shared';
 
 export const db = new Map<string, Task>();
-/** Fraction of mutations that fail with 500, like the server's FAILURE_RATE. */
-export const mockConfig = { failureRate: 0 };
 
 const err = (status: number, error: string) => HttpResponse.json<ErrorBody>({ error }, { status });
-const injectFailure = () => Math.random() < mockConfig.failureRate;
 
 export const handlers = [
   http.get('/api/board', () => HttpResponse.json(BoardSchema.parse({ tasks: [...db.values()] }))),
 
   http.post('/api/tasks', async ({ request }) => {
-    if (injectFailure()) return err(500, 'Injected failure');
     const body = TaskCreateSchema.safeParse(await request.json());
     if (!body.success) return err(400, body.error.message);
     if (db.has(body.data.id)) return err(409, 'Task already exists');
@@ -34,7 +30,6 @@ export const handlers = [
   }),
 
   http.patch('/api/tasks/:id', async ({ request, params }) => {
-    if (injectFailure()) return err(500, 'Injected failure');
     const cur = db.get(String(params.id));
     if (!cur) return err(404, 'Task not found');
     const body = TaskPatchSchema.safeParse(await request.json());
@@ -51,7 +46,6 @@ export const handlers = [
   }),
 
   http.delete('/api/tasks/:id', ({ params }) => {
-    if (injectFailure()) return err(500, 'Injected failure');
     if (!db.delete(String(params.id))) return err(404, 'Task not found');
     return new HttpResponse(null, { status: 204 });
   }),

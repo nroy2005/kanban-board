@@ -29,10 +29,5 @@
     "msw": "^3.0.8",
     "tailwindcss": "^4.3.5",
     "vite": "^8.4.0"
-  },
-  "msw": {
-    "workerDirectory": [
-      "public"
-    ]
   }
 }

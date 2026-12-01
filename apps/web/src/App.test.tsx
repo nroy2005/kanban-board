@@ -3,8 +3,8 @@ import { http, HttpResponse } from 'msw';
 import type { Task } from '@kanban/shared';
 import { expect, it, vi } from 'vitest';
 import { App } from './App';
-import { db } from './mocks/handlers';
-import { server } from './test-setup';
+import { db } from './test-server';
+import { FakeEventSource, server } from './test-setup';
 
 const seed = (over: Partial<Task> = {}): Task => {
   const t: Task = {
@@ -157,4 +157,20 @@ it('rolls back a failed delete', async () => {
   release();
   expect(await column('Todo').findByText('Existing')).toBeInTheDocument();
   expect(await screen.findByText(/Delete failed/)).toBeInTheDocument();
+});
+
+it('applies remote changes without a reload', async () => {
+  const t = seed();
+  await renderBoard();
+  const meta = { id: 2, clientId: 'other-tab', mutationId: null };
+  FakeEventSource.last?.emit({
+    type: 'task.updated',
+    task: { ...t, title: 'Changed elsewhere', version: 2 },
+    ...meta,
+  });
+  expect(await column('Todo').findByText('Changed elsewhere')).toBeInTheDocument();
+  FakeEventSource.last?.emit({ type: 'task.deleted', taskId: t.id, version: 3, ...meta });
+  await waitFor(() =>
+    expect(column('Todo').queryByText('Changed elsewhere')).not.toBeInTheDocument(),
+  );
 });

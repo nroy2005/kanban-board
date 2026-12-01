@@ -1,6 +1,8 @@
 import {
+  BoardEventSchema,
   STATUSES,
   TaskCreateSchema,
+  type BoardEvent,
   type Status,
   type Task,
   type TaskCreate,
@@ -8,7 +10,7 @@ import {
 } from '@kanban/shared';
 import { create } from 'zustand';
 import { toast } from 'sonner';
-import { api } from './api';
+import { api, clientId } from './api';
 
 export type Mutation =
   | { mutationId: string; kind: 'create'; taskId: string; fields: ParsedCreate }
@@ -23,12 +25,15 @@ export type BoardState = {
   server: Record<string, Task>;
   /** In-flight mutations, oldest first. */
   pending: Mutation[];
+  /** Highest version seen per task id; kept after a delete as a tombstone. */
+  known: Record<string, number>;
   status: 'loading' | 'error' | 'ready';
 };
 
 export const useBoard = create<BoardState>()(() => ({
   server: {},
   pending: [],
+  known: {},
   status: 'loading',
 }));
 
@@ -62,14 +67,91 @@ export function selectView({ server, pending }: Pick<BoardState, 'server' | 'pen
   return view;
 }
 
+type ServerSlice = Pick<BoardState, 'server' | 'known'>;
+
+/** Version-guarded write of one task (`null` = deleted). Unchanged state if not newer than known. */
+function put(s: ServerSlice, id: string, version: number, task: Task | null): ServerSlice {
+  if (version <= (s.known[id] ?? -1)) return s;
+  const known = { ...s.known, [id]: version };
+  if (task) return { known, server: { ...s.server, [id]: task } };
+  return { known, server: Object.fromEntries(Object.entries(s.server).filter(([k]) => k !== id)) };
+}
+
+/** Tombstone version for a delete we made: the server uses the deleted row's version + 1. */
+const deletedVersion = (s: ServerSlice, id: string) =>
+  (s.server[id]?.version ?? s.known[id] ?? 0) + 1;
+
+/**
+ * Fetches the board and merges it per task, version-guarded, so events that arrived
+ * during the fetch are not overwritten by an older snapshot.
+ */
 export async function loadBoard(): Promise<void> {
-  useBoard.setState({ status: 'loading' });
+  const before = useBoard.getState();
+  if (before.status !== 'ready') useBoard.setState({ status: 'loading' });
   try {
     const tasks = await api.board();
-    useBoard.setState({ server: Object.fromEntries(tasks.map((t) => [t.id, t])), status: 'ready' });
+    useBoard.setState((s) => {
+      // Tasks missing from the snapshot were deleted, unless an event wrote them during the fetch.
+      const server = Object.fromEntries(
+        Object.entries(s.server).filter(([id, t]) => t !== before.server[id]),
+      );
+      const known = { ...s.known };
+      for (const t of tasks) {
+        if (t.version > (known[t.id] ?? -1)) {
+          server[t.id] = t;
+          known[t.id] = t.version;
+        } else {
+          const cur = s.server[t.id]; // ours is as new or newer; absent = tombstoned
+          if (cur) server[t.id] = cur;
+        }
+      }
+      return { server, known, status: 'ready' };
+    });
   } catch {
-    useBoard.setState({ status: 'error' });
+    // Keep showing a loaded board on a failed refetch; the stream retries and resyncs.
+    if (useBoard.getState().status !== 'ready') useBoard.setState({ status: 'error' });
   }
+}
+
+/** Applies one SSE event to `server` only. */
+export function applyEvent(e: BoardEvent): void {
+  if (e.type === 'board.resync') return void loadBoard();
+  if (e.clientId === clientId) return; // our own echo: the HTTP response already applied it
+  useBoard.setState((s) =>
+    e.type === 'task.deleted'
+      ? put(s, e.taskId, e.version, null)
+      : put(s, e.task.id, e.task.version, e.task),
+  );
+}
+
+const RECONNECT_MS = 5000;
+
+/** Opens GET /api/events; returns a cleanup. EventSource retries on its own unless the server refused. */
+export function connectEvents(): () => void {
+  let es: EventSource;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const open = () => {
+    es = new EventSource('/api/events');
+    es.onmessage = (m: MessageEvent<string>) => {
+      try {
+        const e = BoardEventSchema.safeParse(JSON.parse(m.data));
+        if (e.success) applyEvent(e.data);
+      } catch {
+        // malformed JSON: ignore the frame
+      }
+    };
+    es.onerror = () => {
+      // Stream unavailable before the first load: fall back to plain REST so the board still shows.
+      if (useBoard.getState().status === 'loading') void loadBoard();
+      // A non-200 (e.g. 429) closes the stream for good; retry ourselves.
+      if (es.readyState === EventSource.CLOSED) timer = setTimeout(open, RECONNECT_MS);
+    };
+  };
+  open();
+  return () => {
+    clearTimeout(timer);
+    es.close();
+  };
 }
 
 const dropPending = (s: BoardState, id: string) => s.pending.filter((p) => p.mutationId !== id);
@@ -83,15 +165,12 @@ async function run(
   useBoard.setState((s) => ({ pending: [...s.pending, m] }));
   try {
     const task = await call();
-    useBoard.setState((s) => {
-      let server = s.server;
-      if (m.kind === 'delete') {
-        server = Object.fromEntries(Object.entries(server).filter(([k]) => k !== m.taskId));
-      } else if (task && task.version > (server[task.id]?.version ?? -1)) {
-        server = { ...server, [task.id]: task };
-      }
-      return { server, pending: dropPending(s, m.mutationId) };
-    });
+    useBoard.setState((s) => ({
+      ...(task
+        ? put(s, task.id, task.version, task)
+        : put(s, m.taskId, deletedVersion(s, m.taskId), null)),
+      pending: dropPending(s, m.mutationId),
+    }));
   } catch (e) {
     useBoard.setState((s) => ({ pending: dropPending(s, m.mutationId) }));
     toast.error(`${label} failed: ${e instanceof Error ? e.message : 'unknown error'}`, {

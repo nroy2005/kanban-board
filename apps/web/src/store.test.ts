@@ -1,9 +1,19 @@
 import { http, HttpResponse } from 'msw';
 import { TaskCreateSchema, type Task, type TaskPatch } from '@kanban/shared';
 import { describe, expect, it } from 'vitest';
-import { db } from './mocks/handlers';
+import { db } from './test-server';
 import { server as msw } from './test-setup';
-import { createTask, deleteTask, selectView, updateTask, useBoard, type Mutation } from './store';
+import { clientId } from './api';
+import {
+  applyEvent,
+  createTask,
+  deleteTask,
+  loadBoard,
+  selectView,
+  updateTask,
+  useBoard,
+  type Mutation,
+} from './store';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -154,7 +164,11 @@ describe('selectView', () => {
 describe('mutations', () => {
   const seed = (...ts: Task[]) => {
     ts.forEach((t) => db.set(t.id, t));
-    useBoard.setState({ server: byId(...ts), status: 'ready' });
+    useBoard.setState({
+      server: byId(...ts),
+      known: Object.fromEntries(ts.map((t) => [t.id, t.version])),
+      status: 'ready',
+    });
   };
 
   it('on success writes the response into server and drops the mutation', async () => {
@@ -174,7 +188,10 @@ describe('mutations', () => {
         HttpResponse.json(task(1, { title: 'Stale', version: 1 })),
       ),
     );
-    useBoard.setState({ server: byId(task(1, { title: 'Newer', version: 5 })) });
+    useBoard.setState({
+      server: byId(task(1, { title: 'Newer', version: 5 })),
+      known: { [id(1)]: 5 },
+    });
     await updateTask(id(1), { title: 'x' });
     expect(useBoard.getState().server[id(1)]?.title).toBe('Newer');
   });
@@ -213,5 +230,107 @@ describe('mutations', () => {
     await deleteTask(id(7));
     expect(useBoard.getState().server[id(7)]).toBeUndefined();
     expect(db.size).toBe(0);
+  });
+});
+
+describe('real-time events', () => {
+  const other = 'other-tab';
+  const meta = { id: 1, clientId: other, mutationId: null };
+  const ready = (...ts: Task[]) =>
+    useBoard.setState({
+      server: byId(...ts),
+      known: Object.fromEntries(ts.map((t) => [t.id, t.version])),
+      status: 'ready',
+    });
+  const serverTask = (n: number) => useBoard.getState().server[id(n)];
+
+  it('applies remote create, update and delete to server', () => {
+    ready();
+    applyEvent({ type: 'task.created', task: task(1), ...meta });
+    expect(serverTask(1)?.title).toBe('Task 1');
+    applyEvent({ type: 'task.updated', task: task(1, { title: 'Remote', version: 2 }), ...meta });
+    expect(serverTask(1)?.title).toBe('Remote');
+    applyEvent({ type: 'task.deleted', taskId: id(1), version: 3, ...meta });
+    expect(serverTask(1)).toBeUndefined();
+    expect(useBoard.getState().known[id(1)]).toBe(3);
+  });
+
+  it('skips its own echoes', () => {
+    ready(task(1));
+    applyEvent({
+      type: 'task.updated',
+      task: task(1, { title: 'Echo', version: 2 }),
+      ...meta,
+      clientId,
+    });
+    expect(serverTask(1)?.title).toBe('Task 1');
+  });
+
+  it('drops stale and out-of-order events', () => {
+    ready(task(1, { version: 3, title: 'v3' }));
+    applyEvent({ type: 'task.updated', task: task(1, { version: 2, title: 'v2' }), ...meta });
+    applyEvent({ type: 'task.updated', task: task(1, { version: 3, title: 'v3 again' }), ...meta });
+    expect(serverTask(1)?.title).toBe('v3');
+  });
+
+  it('keeps a tombstone: a late older update does not resurrect a deleted task', () => {
+    ready(task(1));
+    applyEvent({ type: 'task.deleted', taskId: id(1), version: 3, ...meta });
+    applyEvent({ type: 'task.updated', task: task(1, { version: 2 }), ...meta });
+    expect(serverTask(1)).toBeUndefined();
+  });
+
+  it('records a tombstone for our own successful delete', async () => {
+    db.set(id(1), task(1));
+    ready(task(1));
+    await deleteTask(id(1));
+    expect(useBoard.getState().known[id(1)]).toBe(2);
+    applyEvent({ type: 'task.updated', task: task(1, { version: 2 }), ...meta });
+    expect(serverTask(1)).toBeUndefined();
+  });
+
+  it('a remote edit to one field and a pending local edit to another both show', () => {
+    ready(task(1));
+    useBoard.setState({ pending: [patch(1, { priority: 'high' })] });
+    applyEvent({
+      type: 'task.updated',
+      task: task(1, { title: 'Remote title', version: 2 }),
+      ...meta,
+    });
+    expect(selectView(useBoard.getState()).backlog[0]).toMatchObject({
+      title: 'Remote title',
+      priority: 'high',
+    });
+  });
+
+  it('a board snapshot does not overwrite newer events received during the fetch', async () => {
+    ready(task(1), task(2));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    // Snapshot taken before the events below: task 1 at v1, task 2 present, no task 3.
+    const snapshot = [task(1), task(2)];
+    msw.use(
+      http.get('/api/board', async () => {
+        await gate;
+        return HttpResponse.json({ tasks: snapshot });
+      }),
+    );
+    const load = loadBoard();
+    applyEvent({ type: 'task.updated', task: task(1, { title: 'Newer', version: 2 }), ...meta });
+    applyEvent({ type: 'task.created', task: task(3), ...meta });
+    applyEvent({ type: 'task.deleted', taskId: id(2), version: 2, ...meta });
+    release();
+    await load;
+    const s = useBoard.getState();
+    expect(s.server[id(1)]?.title).toBe('Newer');
+    expect(s.server[id(3)]).toBeDefined();
+    expect(s.server[id(2)]).toBeUndefined();
+  });
+
+  it('a board snapshot removes tasks deleted while disconnected', async () => {
+    ready(task(1), task(2));
+    db.set(id(2), task(2));
+    await loadBoard();
+    expect(Object.keys(useBoard.getState().server)).toEqual([id(2)]);
   });
 });
