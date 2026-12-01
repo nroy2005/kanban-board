@@ -1,19 +1,193 @@
 import { existsSync } from 'node:fs';
+import type { ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
-import type { ErrorBody } from '@kanban/shared';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import { asc, eq, sql } from 'drizzle-orm';
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
+import { z } from 'zod';
+import {
+  CLIENT_ID_HEADER,
+  MUTATION_ID_HEADER,
+  TaskCreateSchema,
+  TaskPatchSchema,
+  TaskSchema,
+  type Board,
+  type BoardEvent,
+  type ErrorBody,
+  type Task,
+} from '@kanban/shared';
+import { EventBus, type Origin } from './bus';
+import { tasks } from './db/schema';
+
+export type Db = PgDatabase<PgQueryResultHKT>;
 
 // apps/server/{src,dist} -> apps/web/dist in both dev and the Docker image.
 const webDist = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
-export function buildApp() {
-  const app = Fastify({ logger: process.env.NODE_ENV === 'production' });
+const IdParams = z.object({ id: z.uuid() });
+const toTask = (row: typeof tasks.$inferSelect): Task =>
+  TaskSchema.parse({ ...row, updatedAt: row.updatedAt.toISOString() });
+const notFound: ErrorBody = { error: 'Task not found' };
+
+const HeaderId = z.string().min(1).max(100);
+const origin = (headers: Record<string, string | string[] | undefined>): Origin => ({
+  clientId: HeaderId.safeParse(headers[CLIENT_ID_HEADER]).data ?? null,
+  mutationId: HeaderId.safeParse(headers[MUTATION_ID_HEADER]).data ?? null,
+});
+
+const HEARTBEAT_MS = 15_000;
+const MAX_STREAMS_PER_IP = 10;
+
+export async function buildApp({
+  db,
+  failureRate = 0,
+  bus = new EventBus(),
+}: {
+  db: Db;
+  failureRate?: number;
+  bus?: EventBus;
+}) {
+  // Trust exactly one proxy hop (Render), so req.ip is the real client and X-Forwarded-For can't be spoofed.
+  const app = Fastify({
+    logger: process.env.NODE_ENV === 'production',
+    bodyLimit: 64 * 1024,
+    trustProxy: (_addr, hop) => hop < 1,
+  });
+
+  await app.register(helmet);
+  await app.register(rateLimit, { global: false });
+  const limited = { rateLimit: { max: 120, timeWindow: '1 minute' } };
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof z.ZodError) {
+      const { formErrors, fieldErrors } = z.flattenError(err);
+      return reply
+        .code(400)
+        .send({ error: formErrors.join('; ') || 'Validation failed', fields: fieldErrors });
+    }
+    const code =
+      typeof err === 'object' && err !== null && 'statusCode' in err ? Number(err.statusCode) : 500;
+    if (code >= 500) req.log.error(err);
+    const body: ErrorBody = {
+      error: code < 500 && err instanceof Error ? err.message : 'Internal server error',
+    };
+    return reply.code(code).send(body);
+  });
+
+  // Failure injection to exercise client rollback. X-No-Fail: 1 opts out (tests).
+  app.addHook('onRequest', async (req, reply) => {
+    if (
+      req.method !== 'GET' &&
+      req.url.startsWith('/api/') &&
+      req.headers['x-no-fail'] !== '1' &&
+      Math.random() < failureRate
+    ) {
+      const body: ErrorBody = { error: 'Injected failure' };
+      return reply.code(503).send(body);
+    }
+  });
 
   app.get('/api/health', () => ({ ok: true }));
 
+  app.get('/api/board', async (): Promise<Board> => {
+    const rows = await db.select().from(tasks).orderBy(asc(tasks.status), asc(tasks.position));
+    return { tasks: rows.map(toTask) };
+  });
+
+  // ponytail: client `position` is ignored; server appends. No rebalancing, midpoints only.
+  app.post('/api/tasks', { config: limited }, async (req, reply) => {
+    const input = TaskCreateSchema.parse(req.body);
+    const [row] = await db
+      .insert(tasks)
+      .values({
+        ...input,
+        position: sql`(select coalesce(max(${tasks.position}), 0) + 1024 from ${tasks} where ${tasks.status} = ${input.status})`,
+      })
+      .onConflictDoNothing({ target: tasks.id })
+      .returning();
+    if (!row) return reply.code(409).send({ error: 'Task id already exists' } satisfies ErrorBody);
+    const task = toTask(row);
+    bus.publish({ type: 'task.created', task }, origin(req.headers));
+    return reply.code(201).send(task);
+  });
+
+  app.patch('/api/tasks/:id', { config: limited }, async (req, reply) => {
+    const { id } = IdParams.parse(req.params);
+    const patch = TaskPatchSchema.parse(req.body);
+    const row = await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(tasks)
+        .set({ ...patch, version: sql`${tasks.version} + 1`, updatedAt: sql`now()` })
+        .where(eq(tasks.id, id))
+        .returning();
+      return updated;
+    });
+    if (!row) return reply.code(404).send(notFound);
+    const task = toTask(row);
+    bus.publish({ type: 'task.updated', task }, origin(req.headers)); // after commit
+    return task;
+  });
+
+  app.delete('/api/tasks/:id', { config: limited }, async (req, reply) => {
+    const { id } = IdParams.parse(req.params);
+    const [row] = await db
+      .delete(tasks)
+      .where(eq(tasks.id, id))
+      .returning({ version: tasks.version });
+    if (!row) return reply.code(404).send(notFound);
+    // Tombstone version: a delete is a write, so clients drop older events for this id.
+    bus.publish(
+      { type: 'task.deleted', taskId: id, version: row.version + 1 },
+      origin(req.headers),
+    );
+    return reply.code(204).send();
+  });
+
+  // SSE. No replay buffer: each (re)connect gets board.resync and refetches the board.
+  const streams = new Set<ServerResponse>();
+  const perIp = new Map<string, number>();
+  app.addHook('preClose', async () => {
+    for (const res of streams) res.end();
+  });
+
+  app.get('/api/events', (req, reply) => {
+    const count = perIp.get(req.ip) ?? 0;
+    if (count >= MAX_STREAMS_PER_IP) {
+      return reply.code(429).send({ error: 'Too many event streams' } satisfies ErrorBody);
+    }
+    perIp.set(req.ip, count + 1);
+
+    reply.hijack();
+    const res = reply.raw;
+    for (const [k, v] of Object.entries(reply.getHeaders()))
+      if (v !== undefined) res.setHeader(k, v); // helmet
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const send = (e: BoardEvent) => res.write(`id: ${e.id}\ndata: ${JSON.stringify(e)}\n\n`);
+    send(bus.stamp({ type: 'board.resync' }, { clientId: null, mutationId: null }));
+    const unsubscribe = bus.subscribe(send);
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
+    streams.add(res);
+
+    req.raw.once('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      streams.delete(res);
+      const left = (perIp.get(req.ip) ?? 1) - 1;
+      if (left > 0) perIp.set(req.ip, left);
+      else perIp.delete(req.ip);
+    });
+  });
+
   const serveWeb = existsSync(webDist);
-  if (serveWeb) app.register(fastifyStatic, { root: webDist });
+  if (serveWeb) await app.register(fastifyStatic, { root: webDist });
 
   app.setNotFoundHandler((req, reply) => {
     if (serveWeb && req.method === 'GET' && !req.url.startsWith('/api/')) {

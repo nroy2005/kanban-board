@@ -69,21 +69,32 @@ export type Board = z.infer<typeof BoardSchema>;
 export const ErrorBodySchema = z.object({ error: z.string() });
 export type ErrorBody = z.infer<typeof ErrorBodySchema>;
 
-/** Header carrying the tab's id; echoed back as `originClientId` so a tab can skip its own events. */
+/** Header carrying the tab's id; echoed back as the event's `clientId` so a tab can skip its own events. */
 export const CLIENT_ID_HEADER = 'x-client-id';
+/** Header carrying the mutation's id; echoed back as the event's `mutationId`. */
+export const MUTATION_ID_HEADER = 'x-mutation-id';
 
-const origin = { originClientId: z.string().nullable() };
+/** Every event: monotonically increasing `id` (also the SSE `id:`), plus the request that caused it. */
+const meta = {
+  id: z.number().int().positive(),
+  clientId: z.string().nullable(),
+  mutationId: z.string().nullable(),
+};
 
-/** SSE payloads on GET /api/events. Delete carries the tombstone version. */
+/**
+ * SSE payloads on GET /api/events. `task.deleted` carries the tombstone version (deleted row's version + 1).
+ * `board.resync` is sent on (re)connect: refetch the board (no replay buffer).
+ */
 export const BoardEventSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('task.created'), task: TaskSchema, ...origin }),
-  z.object({ type: z.literal('task.updated'), task: TaskSchema, ...origin }),
+  z.object({ type: z.literal('task.created'), task: TaskSchema, ...meta }),
+  z.object({ type: z.literal('task.updated'), task: TaskSchema, ...meta }),
   z.object({
     type: z.literal('task.deleted'),
-    id: z.uuid(),
+    taskId: z.uuid(),
     version: z.number().int().nonnegative(),
-    ...origin,
+    ...meta,
   }),
+  z.object({ type: z.literal('board.resync'), ...meta }),
 ]);
 export type BoardEvent = z.infer<typeof BoardEventSchema>;
 

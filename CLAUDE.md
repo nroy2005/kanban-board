@@ -41,7 +41,7 @@ Browser (React)  ──REST (X-Client-Id)──▶  Fastify  ──Drizzle──
 - `pnpm typecheck`: `tsc` in every package
 - `pnpm --filter server db:migrate`: applies Drizzle migrations
 - Env (see `.env.example`): `DATABASE_URL` (Neon, `sslmode=require`), `PORT`, `FAILURE_RATE`
-  (0–1; fraction of mutations that fail with 500. 0 locally and in tests, 0.1 in production)
+  (0–1; fraction of mutations that fail with 503. 0 locally and in tests, 0.1 in production)
 - No local Docker: dev runs on Node directly against Neon. The Dockerfile is only built by Render.
 
 ## Conventions
@@ -58,7 +58,7 @@ Browser (React)  ──REST (X-Client-Id)──▶  Fastify  ──Drizzle──
   (an ordered list of in-flight mutations). The UI always renders `server` with `pending` folded over it.
 - Rollback removes the failed mutation from `pending`. It never restores a whole-task snapshot,
   so concurrent remote changes and other pending edits survive.
-- Real-time events update `server` only. Skip your own echoes (the event's `originClientId` equals
+- Real-time events update `server` only. Skip your own echoes (the event's `clientId` equals
   the `X-Client-Id` this tab sends). Drop any event whose version is <= the known version for that task id.
   Known versions stay in memory after a delete, as tombstones.
 - PATCH sends only the changed fields. `position` is a fractional index (the midpoint between neighbours).
