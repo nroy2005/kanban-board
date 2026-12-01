@@ -190,13 +190,13 @@ export function createTask(input: TaskCreate): Promise<void> {
   );
 }
 
-export function updateTask(id: string, fields: TaskPatch): Promise<void> {
+export function updateTask(id: string, fields: TaskPatch, label = 'Update'): Promise<void> {
   const mutationId = crypto.randomUUID();
   return run(
     { mutationId, kind: 'patch', taskId: id, fields },
     () => api.patch(id, fields, mutationId),
-    'Update',
-    () => void updateTask(id, fields),
+    label,
+    () => void updateTask(id, fields, label),
   );
 }
 

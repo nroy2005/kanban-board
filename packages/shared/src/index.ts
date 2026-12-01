@@ -98,12 +98,16 @@ export const BoardEventSchema = z.discriminatedUnion('type', [
 ]);
 export type BoardEvent = z.infer<typeof BoardEventSchema>;
 
+/** Gap left at the ends of a column; matches the server's append step. */
+export const POSITION_GAP = 1024;
+
 /**
- * Fractional index between two neighbours (either may be missing).
+ * Fractional index between two neighbours (either may be missing): midpoint, or one gap
+ * past the end it touches. An empty column starts at POSITION_GAP.
  * ponytail: no rebalancing; floats run out after ~50 inserts into the same gap.
  */
-export function positionBetween(before?: number, after?: number): number {
-  if (before === undefined) return after === undefined ? 1 : after - 1;
-  if (after === undefined) return before + 1;
-  return (before + after) / 2;
+export function positionBetween(prev?: number, next?: number): number {
+  if (prev === undefined) return next === undefined ? POSITION_GAP : next - POSITION_GAP;
+  if (next === undefined) return prev + POSITION_GAP;
+  return (prev + next) / 2;
 }

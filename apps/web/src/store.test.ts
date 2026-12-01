@@ -224,6 +224,21 @@ describe('mutations', () => {
     expect(selectView(s).backlog[0]).toMatchObject({ priority: 'medium', title: 'Still pending' });
   });
 
+  it('a failed move snaps the card back', async () => {
+    seed(task(1), task(2, { position: 2 }));
+    msw.use(
+      http.patch('/api/tasks/:id', () =>
+        HttpResponse.json({ error: 'Injected failure' }, { status: 503 }),
+      ),
+    );
+    const move = updateTask(id(1), { status: 'done', position: 1024 }, 'Move');
+    expect(selectView(useBoard.getState()).done.map((t) => t.id)).toEqual([id(1)]); // where dropped
+    await move;
+    const v = selectView(useBoard.getState());
+    expect(v.done).toEqual([]);
+    expect(v.backlog.map((t) => t.id)).toEqual([id(1), id(2)]);
+  });
+
   it('create and delete round-trip', async () => {
     await createTask({ id: id(7), title: 'Made', status: 'todo', position: 1 });
     expect(useBoard.getState().server[id(7)]).toMatchObject({ title: 'Made', version: 1 });

@@ -80,7 +80,7 @@ it('creates a task', async () => {
 it('edits a task in the drawer', async () => {
   const t = seed();
   await renderBoard();
-  fireEvent.click(screen.getByRole('button', { name: /Existing/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
   const dialog = within(screen.getByRole('dialog', { name: 'Task details' }));
   const title = dialog.getByLabelText('Title');
   fireEvent.change(title, { target: { value: 'Renamed' } });
@@ -97,7 +97,7 @@ it('edits a task in the drawer', async () => {
 it('closes the drawer', async () => {
   seed();
   await renderBoard();
-  fireEvent.click(screen.getByRole('button', { name: /Existing/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
@@ -106,7 +106,7 @@ it('deletes a task after confirmation', async () => {
   const t = seed();
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
   await renderBoard();
-  fireEvent.click(screen.getByRole('button', { name: /Existing/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Delete task' }));
   expect(db.has(t.id)).toBe(true); // cancelled
   fireEvent.click(screen.getByRole('button', { name: 'Delete task' }));
@@ -137,7 +137,7 @@ it('rolls back a failed edit', async () => {
   seed({ priority: 'low' });
   const release = failLater('patch', '/api/tasks/:id');
   await renderBoard();
-  fireEvent.click(screen.getByRole('button', { name: /Existing/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
   fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'high' } });
   expect(column('Todo').getByText('high')).toBeInTheDocument();
   release();
@@ -151,7 +151,7 @@ it('rolls back a failed delete', async () => {
   vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
   const release = failLater('delete', '/api/tasks/:id');
   await renderBoard();
-  fireEvent.click(screen.getByRole('button', { name: /Existing/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Existing/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Delete task' }));
   expect(screen.queryByText('Existing')).not.toBeInTheDocument();
   release();

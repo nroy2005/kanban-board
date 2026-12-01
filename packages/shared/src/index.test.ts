@@ -52,10 +52,18 @@ describe('BoardEventSchema', () => {
 });
 
 describe('positionBetween', () => {
-  it('handles empty column, ends and middle', () => {
-    expect(positionBetween()).toBe(1);
-    expect(positionBetween(undefined, 1)).toBe(0);
-    expect(positionBetween(3)).toBe(4);
-    expect(positionBetween(1, 2)).toBe(1.5);
+  it('starts an empty column at one gap', () => {
+    expect(positionBetween()).toBe(1024);
+  });
+  it('goes one gap above the top card', () => {
+    expect(positionBetween(undefined, 1024)).toBe(0);
+    expect(positionBetween(undefined, -5)).toBe(-1029);
+  });
+  it('goes one gap below the bottom card', () => {
+    expect(positionBetween(2048)).toBe(3072);
+  });
+  it('takes the midpoint between neighbours, including fractional ones', () => {
+    expect(positionBetween(1024, 2048)).toBe(1536);
+    expect(positionBetween(1, 1.5)).toBe(1.25);
   });
 });
